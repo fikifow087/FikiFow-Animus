@@ -51,6 +51,15 @@ impl KonfigurasiTema {
     }
 
     pub fn terapkan_ke_egui(&self, ctx: &egui::Context) {
+        // Paksa preferensi tema aplikasi; jika dibiarkan "System", tema Windows bisa
+        // menimpa visual widget saat startup sehingga tampilan jadi campuran
+        // (widget light + viewport dark).
+        let (tema, preferensi) = match self.jenis {
+            JenisTema::Dark => (egui::Theme::Dark, egui::ThemePreference::Dark),
+            JenisTema::Light => (egui::Theme::Light, egui::ThemePreference::Light),
+        };
+        ctx.set_theme(preferensi);
+
         let mut visuals = match self.jenis {
             JenisTema::Dark => Visuals::dark(),
             JenisTema::Light => Visuals::light(),
@@ -68,7 +77,7 @@ impl KonfigurasiTema {
         visuals.panel_fill = panel;
         visuals.window_fill = panel;
         visuals.selection.bg_fill = aksen;
-        ctx.set_visuals(visuals);
+        ctx.set_visuals_of(tema, visuals);
     }
 }
 

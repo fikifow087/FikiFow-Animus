@@ -270,6 +270,32 @@ mod tests {
     }
 
     #[test]
+    fn uji_tema_bawaan_light_dan_penerapan_ke_egui() {
+        assert_eq!(
+            PengaturanAplikasi::default().tema_aktif,
+            crate::preferensi::JenisTema::Light,
+            "tema bawaan aplikasi harus Light"
+        );
+
+        // Tema Light harus benar-benar menjadi tema aktif egui, bukan cuma warna viewport.
+        let ctx = egui::Context::default();
+        let terang = crate::preferensi::KonfigurasiTema::tema_light_bawaan();
+        terang.terapkan_ke_egui(&ctx);
+        assert_eq!(ctx.theme(), egui::Theme::Light);
+        assert!(!ctx.style().visuals.dark_mode);
+        assert_eq!(
+            ctx.style().visuals.panel_fill,
+            egui::Color32::from_rgb(235, 237, 240)
+        );
+
+        // Beralih ke Dark juga harus mengganti tema aktif, bukan hanya slot warnanya.
+        let gelap = crate::preferensi::KonfigurasiTema::tema_dark_bawaan();
+        gelap.terapkan_ke_egui(&ctx);
+        assert_eq!(ctx.theme(), egui::Theme::Dark);
+        assert!(ctx.style().visuals.dark_mode);
+    }
+
+    #[test]
     fn uji_spline_pin_baru_tidak_mengubah_bentuk_mesh() {
         let mut proyek = ProyekAnimus::baru("Spline Retain");
         proyek

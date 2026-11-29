@@ -23,6 +23,8 @@ pub struct AplikasiAnimus {
     pub tema_dark: KonfigurasiTema,
     pub tema_light: KonfigurasiTema,
     pub akar_proyek: PathBuf,
+    /// Tema yang visualnya terakhir dipasang ke egui (deteksi perubahan tema).
+    tema_terpasang: Option<JenisTema>,
 }
 
 impl AplikasiAnimus {
@@ -61,6 +63,9 @@ impl AplikasiAnimus {
             tema_dark,
             tema_light,
             akar_proyek,
+            // Sengaja `None` agar frame pertama memasang ulang tema setelah eframe selesai
+            // menyiapkan context (mencegah sisa visual tema sistem).
+            tema_terpasang: None,
         }
     }
 
@@ -74,6 +79,18 @@ impl AplikasiAnimus {
 
 impl eframe::App for AplikasiAnimus {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Pasang tema aktif pada frame pertama, saat pilihan tema berubah, dan bila
+        // tema efektif egui menyimpang (mis. ditimpa tema sistem saat window berubah).
+        let tema_egui = match self.pengaturan.tema_aktif {
+            JenisTema::Dark => egui::Theme::Dark,
+            JenisTema::Light => egui::Theme::Light,
+        };
+        if self.tema_terpasang != Some(self.pengaturan.tema_aktif) || ctx.theme() != tema_egui {
+            let tema = self.tema_aktif().clone();
+            tema.terapkan_ke_egui(ctx);
+            self.tema_terpasang = Some(self.pengaturan.tema_aktif);
+        }
+
         // Tombol F1 untuk membuka / menutup Console & Debugger
         if ctx.input(|i| i.key_pressed(egui::Key::F1)) {
             self.state_ui.tampilkan_konsol_f1 = !self.state_ui.tampilkan_konsol_f1;
