@@ -8,8 +8,31 @@ mod ui;
 use debug_log::{pasang_panic_hook_crash_log, tulis_log_file};
 use mcp::jalankan_mcp_stdio;
 use model::ProyekAnimus;
+use preferensi::PengaturanAplikasi;
 use std::sync::{Arc, Mutex};
 use ui::AplikasiAnimus;
+
+/// Menyusun `NativeOptions` sesuai Graphics API yang dipilih di Preferences.
+fn buat_opsi_native(pengaturan: &PengaturanAplikasi) -> eframe::NativeOptions {
+    let mut opsi = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("FIKIFOW Animus v0.1 Prototype")
+            .with_inner_size([1280.0, 800.0])
+            .with_min_inner_size([1024.0, 720.0]),
+        // Default / legacy-safe: OpenGL (glow) untuk Intel HD 3000/4000 tanpa Vulkan/DX12.
+        renderer: eframe::Renderer::Glow,
+        ..Default::default()
+    };
+
+    if let Some(backends) = pengaturan.api_grafis.backend_wgpu() {
+        let mut opsi_wgpu = eframe::egui_wgpu::WgpuConfiguration::default();
+        opsi_wgpu.supported_backends = backends;
+        opsi.renderer = eframe::Renderer::Wgpu;
+        opsi.wgpu_options = opsi_wgpu;
+    }
+
+    opsi
+}
 
 fn main() -> eframe::Result<()> {
     pasang_panic_hook_crash_log();
@@ -25,15 +48,18 @@ fn main() -> eframe::Result<()> {
         return Ok(());
     }
 
-    // Konfigurasi NativeOptions khusus OpenGL (glow) untuk kompatibilitas Intel HD 3000/4000 (tanpa Vulkan/DX12)
-    let opsi_native = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("FIKIFOW Animus v0.1 Prototype")
-            .with_inner_size([1280.0, 800.0])
-            .with_min_inner_size([1024.0, 720.0]),
-        renderer: eframe::Renderer::Glow,
-        ..Default::default()
-    };
+    // Baca `Preferences/settings.json` SEBELUM `run_native` agar renderer yang dipakai sudah benar.
+    let akar_proyek = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    let pengaturan_awal = preferensi::muat_pengaturan(&akar_proyek);
+    tulis_log_file(
+        "GFX",
+        &format!(
+            "Graphics API: {} ({})",
+            pengaturan_awal.ringkasan(),
+            pengaturan_awal.api_grafis.deskripsi_backend()
+        ),
+    );
+    let opsi_native = buat_opsi_native(&pengaturan_awal);
 
     eframe::run_native(
         "FIKIFOW Animus",
@@ -50,6 +76,7 @@ mod tests {
         bangun_auto_mesh, hitung_ik_dua_tulang, validasi_nama_unik, KategoriRoot, NodeHierarki,
         ParameterAutoMesh, ProyekAnimus, TipeNode,
     };
+    use crate::preferensi::{ApiGrafis, PengaturanAplikasi};
 
     #[test]
     fn uji_tiga_folder_root_bawaan_dan_keunikan_id() {
@@ -142,5 +169,52 @@ mod tests {
         proyek.daftar_bone[0].rotasi_lokal_derajat = 45.0;
         proyek.kembalikan_ke_state_awal("B - Pupil");
         assert_eq!(proyek.daftar_bone[0].rotasi_lokal_derajat, 0.0);
+    }
+
+    #[test]
+    fn uji_preferensi_graphics_api_persisten() {
+        let akar = std::env::temp_dir().join(format!(
+            "fikifow_uji_pref_{}_{}",
+            std::process::id(),
+            chrono::Local::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+
+        // File belum ada -> nilai bawaan OpenGL 2.0.
+        let bawaan = crate::preferensi::muat_pengaturan(&akar);
+        assert_eq!(bawaan.api_grafis, ApiGrafis::OpenGL);
+        assert_eq!(bawaan.versi_api, "2.0");
+
+        // Simpan pilihan Vulkan 1.2 lalu muat kembali.
+        let mut p = bawaan.clone();
+        p.api_grafis = ApiGrafis::Vulkan;
+        p.versi_api = "1.2".to_string();
+        p.tema_aktif = crate::preferensi::JenisTema::Light;
+        crate::preferensi::simpan_pengaturan(&akar, &p).expect("settings.json harus tersimpan");
+
+        let dimuat = crate::preferensi::muat_pengaturan(&akar);
+        assert_eq!(dimuat.api_grafis, ApiGrafis::Vulkan);
+        assert_eq!(dimuat.versi_api, "1.2");
+        assert_eq!(dimuat.tema_aktif, crate::preferensi::JenisTema::Light);
+        assert_eq!(dimuat.ringkasan(), "Vulkan 1.2");
+
+        // `settings.json` versi lama tanpa field grafis tetap terbaca dengan default.
+        std::fs::write(
+            crate::preferensi::jalur_settings(&akar),
+            r#"{"tema_aktif":"Dark","tampilkan_rulers":false,"tampilkan_sumbu_tengah":true,"port_mcp":7420}"#,
+        )
+        .unwrap();
+        let lama = crate::preferensi::muat_pengaturan(&akar);
+        assert_eq!(lama.api_grafis, ApiGrafis::OpenGL);
+        assert_eq!(lama.versi_api, "2.0");
+        assert!(!lama.tampilkan_rulers);
+
+        // Versi yang tidak sah untuk API terpilih dinormalisasi ke versi bawaan.
+        let mut tidak_sah = lama.clone();
+        tidak_sah.api_grafis = ApiGrafis::DirectX;
+        tidak_sah.versi_api = "1.2".to_string();
+        tidak_sah.normalisasi_grafis();
+        assert_eq!(tidak_sah.versi_api, "12.0");
+
+        std::fs::remove_dir_all(&akar).ok();
     }
 }

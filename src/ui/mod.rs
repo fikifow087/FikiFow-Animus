@@ -6,6 +6,7 @@ pub mod dopesheet_panel;
 pub mod hierarki_panel;
 pub mod inspector_panel;
 pub mod jendela_khusus;
+pub mod preferensi_panel;
 pub mod viewport;
 
 pub use app::*;
@@ -36,6 +37,8 @@ pub struct StateAntarmuka {
     pub jendela_clipping_mask_untuk: Option<String>,
     pub jendela_bind_to_layer_untuk: Option<String>,
     pub tampilkan_dialog_psd: bool,
+    /// Jendela mengambang Preferences (Graphics API / Version).
+    pub tampilkan_preferensi: bool,
     pub randomize_duplicated_layer_name: bool,
     pub tampilkan_konsol_f1: bool,
     pub input_perintah_konsol: String,
@@ -60,14 +63,14 @@ impl Default for StateAntarmuka {
             jendela_clipping_mask_untuk: None,
             jendela_bind_to_layer_untuk: None,
             tampilkan_dialog_psd: false,
+            tampilkan_preferensi: false,
             randomize_duplicated_layer_name: true,
             tampilkan_konsol_f1: false,
             input_perintah_konsol: String::new(),
             daftar_log: vec![EntriLogKonsol {
                 waktu: chrono::Local::now().format("%H:%M:%S").to_string(),
                 tingkat: "INFO".to_string(),
-                pesan: "FIKIFOW Animus v0.1 Prototype initialized (OpenGL / glow backend)."
-                    .to_string(),
+                pesan: "FIKIFOW Animus v0.1 Prototype initialized.".to_string(),
             }],
             id_drag_hierarki: None,
             nama_folder_baru: String::new(),

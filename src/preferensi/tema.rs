@@ -1,3 +1,4 @@
+use crate::preferensi::ApiGrafis;
 use egui::{Color32, Visuals};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -72,12 +73,18 @@ impl KonfigurasiTema {
 }
 
 /// Pengaturan umum aplikasi di `<NamaProjectKita>/Preferences/settings.json`.
+/// `#[serde(default)]` membuat `settings.json` versi lama (tanpa field Graphics API) tetap terbaca.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct PengaturanAplikasi {
     pub tema_aktif: JenisTema,
     pub tampilkan_rulers: bool,
     pub tampilkan_sumbu_tengah: bool,
     pub port_mcp: u16,
+    /// Graphics API aktif; diterapkan saat aplikasi dibuka kembali.
+    pub api_grafis: ApiGrafis,
+    /// Versi API aktif (`2.0`, `12.0`, `1.1`, `1.2`).
+    pub versi_api: String,
 }
 
 impl Default for PengaturanAplikasi {
@@ -87,8 +94,54 @@ impl Default for PengaturanAplikasi {
             tampilkan_rulers: true,
             tampilkan_sumbu_tengah: true,
             port_mcp: 7420,
+            api_grafis: ApiGrafis::OpenGL,
+            versi_api: ApiGrafis::OpenGL.versi_bawaan().to_string(),
         }
     }
+}
+
+impl PengaturanAplikasi {
+    /// Ringkasan pilihan grafis untuk UI & log, mis. `DirectX 12.0`.
+    pub fn ringkasan(&self) -> String {
+        format!("{} {}", self.api_grafis.label(), self.versi_api)
+    }
+
+    /// Pastikan `versi_api` selalu salah satu opsi yang sah untuk `api_grafis`.
+    pub fn normalisasi_grafis(&mut self) {
+        if !self
+            .api_grafis
+            .opsi_versi()
+            .contains(&self.versi_api.as_str())
+        {
+            self.versi_api = self.api_grafis.versi_bawaan().to_string();
+        }
+    }
+}
+
+/// Jalur `<akar_proyek>/Preferences/settings.json`.
+pub fn jalur_settings(akar_proyek: &Path) -> PathBuf {
+    akar_proyek.join("Preferences").join("settings.json")
+}
+
+/// Memuat `Preferences/settings.json`; nilai bawaan dipakai bila file tidak ada / rusak.
+pub fn muat_pengaturan(akar_proyek: &Path) -> PengaturanAplikasi {
+    let mut pengaturan = std::fs::read_to_string(jalur_settings(akar_proyek))
+        .ok()
+        .and_then(|isi| serde_json::from_str::<PengaturanAplikasi>(&isi).ok())
+        .unwrap_or_default();
+    pengaturan.normalisasi_grafis();
+    pengaturan
+}
+
+/// Menyimpan seluruh pengaturan ke `Preferences/settings.json`.
+pub fn simpan_pengaturan(
+    akar_proyek: &Path,
+    pengaturan: &PengaturanAplikasi,
+) -> std::io::Result<()> {
+    std::fs::create_dir_all(akar_proyek.join("Preferences"))?;
+    let json = serde_json::to_string_pretty(pengaturan)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    std::fs::write(jalur_settings(akar_proyek), json)
 }
 
 /// Memastikan direktori `Preferences/` dan `Preferences/Themes/` tersedia beserta skrip tema Light & Dark.
@@ -99,14 +152,12 @@ pub fn inisialisasi_folder_preferensi(
     let dir_tema: PathBuf = dir_pref.join("Themes");
     let _ = std::fs::create_dir_all(&dir_tema);
 
-    let jalur_settings = dir_pref.join("settings.json");
-    let pengaturan = if let Ok(isi) = std::fs::read_to_string(&jalur_settings) {
-        serde_json::from_str(&isi).unwrap_or_default()
+    let jalur_settings_app = jalur_settings(akar_proyek);
+    let pengaturan = if jalur_settings_app.exists() {
+        muat_pengaturan(akar_proyek)
     } else {
         let def = PengaturanAplikasi::default();
-        if let Ok(json) = serde_json::to_string_pretty(&def) {
-            let _ = std::fs::write(&jalur_settings, json);
-        }
+        let _ = simpan_pengaturan(akar_proyek, &def);
         def
     };
 

@@ -7,6 +7,7 @@ use crate::ui::dopesheet_panel::gambar_panel_dopesheet;
 use crate::ui::hierarki_panel::gambar_panel_hierarki;
 use crate::ui::inspector_panel::gambar_panel_inspector;
 use crate::ui::jendela_khusus::gambar_jendela_khusus;
+use crate::ui::preferensi_panel::gambar_jendela_preferensi;
 use crate::ui::viewport::{gambar_viewport, StateViewport};
 use crate::ui::StateAntarmuka;
 use egui::{Color32, RichText, Rounding, Stroke};
@@ -39,6 +40,14 @@ impl AplikasiAnimus {
         mulai_listener_mcp_tcp(Arc::clone(&proyek_bersama), pengaturan.port_mcp);
 
         let mut state_ui = StateAntarmuka::default();
+        state_ui.tambah_log(
+            "GFX",
+            format!(
+                "Graphics API: {} ({})",
+                pengaturan.ringkasan(),
+                pengaturan.api_grafis.deskripsi_backend()
+            ),
+        );
         state_ui.tambah_log(
             "MCP",
             format!("MCP Server listening on 127.0.0.1:{}", pengaturan.port_mcp),
@@ -147,6 +156,11 @@ impl eframe::App for AplikasiAnimus {
                                     Err(e) => self.state_ui.tambah_log("ERROR", e),
                                 }
                             }
+                            ui.close_menu();
+                        }
+                        ui.separator();
+                        if ui.button("Preferences...").clicked() {
+                            self.state_ui.tampilkan_preferensi = true;
                             ui.close_menu();
                         }
                     });
@@ -306,6 +320,14 @@ impl eframe::App for AplikasiAnimus {
 
         // Jendela mengambang (Clipping Mask, Bind To Layer, PSD Import, Console F1)
         gambar_jendela_khusus(ctx, &mut proyek, &mut self.state_ui);
+
+        // Jendela Preferences (Graphics API / Version)
+        gambar_jendela_preferensi(
+            ctx,
+            &mut self.state_ui,
+            &mut self.pengaturan,
+            &self.akar_proyek,
+        );
 
         if proyek.dopesheet.sedang_diputar {
             ctx.request_repaint();
