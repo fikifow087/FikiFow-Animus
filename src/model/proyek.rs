@@ -211,6 +211,175 @@ impl ProyekAnimus {
         Some(id_pin)
     }
 
+    /// Menghapus seluruh Spline Deformer Pin milik sebuah layer, baik data pin
+    /// (`daftar_spline_deformer`) maupun node-nya di Hierarchy.
+    /// Mengembalikan jumlah pin yang dihapus.
+    pub fn hapus_semua_spline_pin_layer(&mut self, id_layer: &str) -> usize {
+        let jumlah = self
+            .daftar_spline_deformer
+            .iter()
+            .find(|s| s.id_layer_mesh == id_layer)
+            .map(|s| s.daftar_pin.len())
+            .unwrap_or(0);
+        self.daftar_spline_deformer
+            .retain(|s| s.id_layer_mesh != id_layer);
+        if let Some(node_layer) = self.folder_character.cari_node_mut(id_layer) {
+            node_layer
+                .daftar_anak
+                .retain(|n| n.tipe != TipeNode::SplineDeformerPin);
+        }
+        jumlah
+    }
+
+    /// Menghapus satu Spline Deformer Pin (dipanggil saat node pin dihapus dari Hierarchy),
+    /// lalu menormalkan kembali penomoran pin yang tersisa.
+    /// Mengembalikan `true` jika pin ditemukan.
+    pub fn hapus_spline_pin(&mut self, id_pin: &str) -> bool {
+        let Some(indeks) = self
+            .daftar_spline_deformer
+            .iter()
+            .position(|s| s.daftar_pin.iter().any(|p| p.id_unik == id_pin))
+        else {
+            return false;
+        };
+
+        let id_layer = self.daftar_spline_deformer[indeks].id_layer_mesh.clone();
+        self.daftar_spline_deformer[indeks]
+            .daftar_pin
+            .retain(|p| p.id_unik != id_pin);
+
+        if let Some(node_layer) = self.folder_character.cari_node_mut(&id_layer) {
+            node_layer.daftar_anak.retain(|n| n.id_unik != id_pin);
+        }
+
+        if self.id_terpilih.as_deref() == Some(id_pin) {
+            self.id_terpilih = None;
+        }
+
+        if self.daftar_spline_deformer[indeks].daftar_pin.is_empty() {
+            self.daftar_spline_deformer.remove(indeks);
+        } else {
+            self.nomori_ulang_pin(indeks);
+        }
+        true
+    }
+
+    /// Menghapus sebuah node Hierarchy beserta data turunannya.
+    ///
+    /// Untuk node Spline Deformer Pin, data kurvanya ikut dihapus lewat
+    /// [`Self::hapus_spline_pin`] yang sekaligus menomori ulang pin yang tersisa
+    /// dan menghapus node-nya. Node lain (layer/group) juga membersihkan seluruh
+    /// Spline Deformer milik subtree-nya supaya tidak tersisa pin yang hanya
+    /// tampil di viewport tanpa node di Hierarchy.
+    pub fn hapus_node_hierarki(&mut self, id_node: &str) {
+        if self.hapus_spline_pin(id_node) {
+            return;
+        }
+
+        let mut id_terhapus = HashSet::new();
+        if let Some(node) = self.cari_node(id_node) {
+            node.kumpulkan_semua_id(&mut id_terhapus);
+        }
+        id_terhapus.insert(id_node.to_string());
+
+        self.folder_character.hapus_node(id_node);
+        self.folder_bone.hapus_node(id_node);
+        self.folder_warp_deformer.hapus_node(id_node);
+        self.daftar_spline_deformer
+            .retain(|s| !id_terhapus.contains(&s.id_layer_mesh));
+        self.daftar_bone.retain(|b| !id_terhapus.contains(&b.id_unik));
+        self.daftar_warp_deformer
+            .retain(|w| !id_terhapus.contains(&w.id_unik));
+        if self
+            .id_terpilih
+            .as_ref()
+            .map_or(false, |id| id_terhapus.contains(id))
+        {
+            self.id_terpilih = None;
+        }
+    }
+
+    /// Menormalkan penomoran pin milik satu Spline Deformer supaya bersambung
+    /// (`Spline Deformer Pin 1..N`) setelah ada pin yang dihapus.
+    fn nomori_ulang_pin(&mut self, indeks_spline: usize) {
+        let id_layer = self.daftar_spline_deformer[indeks_spline]
+            .id_layer_mesh
+            .clone();
+        let jumlah = self.daftar_spline_deformer[indeks_spline]
+            .daftar_pin
+            .len();
+
+        // ID di luar pin layer ini agar nomor baru tidak bentrok dengan objek lain
+        let mut id_terpakai = self.kumpulkan_semua_id();
+        for pin in &self.daftar_spline_deformer[indeks_spline].daftar_pin {
+            id_terpakai.remove(&pin.id_unik);
+        }
+
+        let mut pemetaan: Vec<(String, String)> = Vec::new();
+        for i in 0..jumlah {
+            let id_baru = buat_id_otomatis(
+                JenisAutoPrefix::SplineDeformerPin(i + 1),
+                &id_layer,
+                &id_terpakai,
+            );
+            id_terpakai.insert(id_baru.clone());
+            let id_lama = self.daftar_spline_deformer[indeks_spline].daftar_pin[i]
+                .id_unik
+                .clone();
+            if id_lama != id_baru {
+                self.daftar_spline_deformer[indeks_spline].daftar_pin[i].id_unik =
+                    id_baru.clone();
+                pemetaan.push((id_lama, id_baru));
+            }
+        }
+
+        if pemetaan.is_empty() {
+            return;
+        }
+
+        if let Some(node_layer) = self.folder_character.cari_node_mut(&id_layer) {
+            for anak in &mut node_layer.daftar_anak {
+                if anak.tipe != TipeNode::SplineDeformerPin {
+                    continue;
+                }
+                if let Some((_, baru)) = pemetaan.iter().find(|(lama, _)| lama == &anak.id_unik) {
+                    anak.id_unik = baru.clone();
+                }
+            }
+        }
+
+        if let Some(id_terpilih) = self.id_terpilih.clone() {
+            if let Some((_, baru)) = pemetaan.iter().find(|(lama, _)| lama == &id_terpilih) {
+                self.id_terpilih = Some(baru.clone());
+            }
+        }
+    }
+
+    /// Hapus Mesh milik sebuah layer sekaligus mengembalikan seluruh deformasinya
+    /// (transformasi layer, Warp Deformer, Spline Deformer) ke Original State.
+    /// Semua Spline Deformer Pin milik layer ikut dihapus. Mengembalikan
+    /// `(jumlah_titik, jumlah_segitiga, jumlah_pin)` yang dihapus, atau `None`
+    /// jika layer tersebut memang tidak memiliki Mesh.
+    pub fn hapus_mesh_layer(&mut self, id_layer: &str) -> Option<(usize, usize, usize)> {
+        let mesh = self.peta_mesh.remove(id_layer)?;
+        let jumlah_titik = mesh.jumlah_titik();
+        let jumlah_segitiga = mesh.jumlah_segitiga();
+
+        let jumlah_pin = self.hapus_semua_spline_pin_layer(id_layer);
+        let jumlah = (jumlah_titik, jumlah_segitiga, jumlah_pin);
+
+        self.kembalikan_ke_state_awal(id_layer);
+        for wd in self
+            .daftar_warp_deformer
+            .iter_mut()
+            .filter(|w| w.daftar_layer_terikat.iter().any(|l| l == id_layer))
+        {
+            wd.kembalikan_ke_state_awal();
+        }
+
+        Some(jumlah)
+    }
+
     /// Revert To Original State untuk node terpilih.
     pub fn kembalikan_ke_state_awal(&mut self, id_node: &str) {
         if let Some(node) = self.cari_node_mut(id_node) {

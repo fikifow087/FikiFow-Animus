@@ -168,14 +168,10 @@ pub fn gambar_panel_hierarki(
             state_ui.tambah_log("WARP", format!("Created '{}'", id_wd));
         }
         AksiKonteksHierarki::HapusNode(id) => {
-            hapus_node_di_folder(&mut proyek.folder_character, &id);
-            hapus_node_di_folder(&mut proyek.folder_bone, &id);
-            hapus_node_di_folder(&mut proyek.folder_warp_deformer, &id);
-            proyek.daftar_bone.retain(|b| b.id_unik != id);
-            proyek.daftar_warp_deformer.retain(|w| w.id_unik != id);
-            if proyek.id_terpilih.as_deref() == Some(id.as_str()) {
-                proyek.id_terpilih = None;
-            }
+            // Pin: data kurva + node Hierarchy diurus `hapus_node_hierarki`
+            // (termasuk nomori ulang), jadi node tidak boleh dihapus lagi memakai
+            // ID lama yang kini mungkin sudah dipakai pin sisa hasil renumber.
+            proyek.hapus_node_hierarki(&id);
             state_ui.tambah_log("HIERARCHY", format!("Deleted '{}'", id));
         }
         AksiKonteksHierarki::GeserNaik(kat, idx) => {
@@ -349,12 +345,5 @@ fn gambar_item_node(
                 );
             }
         });
-    }
-}
-
-fn hapus_node_di_folder(induk: &mut NodeHierarki, target_id: &str) {
-    induk.daftar_anak.retain(|n| n.id_unik != target_id);
-    for anak in &mut induk.daftar_anak {
-        hapus_node_di_folder(anak, target_id);
     }
 }

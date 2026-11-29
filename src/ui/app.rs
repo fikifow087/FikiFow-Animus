@@ -301,8 +301,6 @@ impl eframe::App for AplikasiAnimus {
 
         // Panel Tengah: Viewport & Canvas
         let tema_klon = self.tema_aktif().clone();
-        let tampil_rulers = self.pengaturan.tampilkan_rulers;
-        let tampil_sumbu = self.pengaturan.tampilkan_sumbu_tengah;
         egui::CentralPanel::default()
             .frame(egui::Frame::none())
             .show(ctx, |ui| {
@@ -313,8 +311,7 @@ impl eframe::App for AplikasiAnimus {
                     &mut self.state_vp,
                     &mut self.state_ui,
                     &tema_klon,
-                    tampil_rulers,
-                    tampil_sumbu,
+                    &mut self.pengaturan,
                 );
             });
 

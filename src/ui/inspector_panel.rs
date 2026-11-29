@@ -143,11 +143,38 @@ fn gambar_inspector_layer(
                     .changed();
             }
 
-            if ui.button("Generate / Rebuild Mesh").clicked()
-                || (berubah && (param.auto_mesh || param.auto_outline))
-            {
-                let mesh_baru = bangun_auto_mesh(id_layer, lebar, tinggi, &param);
-                proyek.peta_mesh.insert(id_layer.to_string(), mesh_baru);
+            let mut hapus_mesh = false;
+            ui.horizontal(|ui| {
+                if ui.button("Generate / Rebuild Mesh").clicked()
+                    || (berubah && (param.auto_mesh || param.auto_outline))
+                {
+                    let mesh_baru = bangun_auto_mesh(id_layer, lebar, tinggi, &param);
+                    proyek.peta_mesh.insert(id_layer.to_string(), mesh_baru);
+                }
+                if proyek.peta_mesh.contains_key(id_layer)
+                    && ui
+                        .button("Remove Mesh")
+                        .on_hover_text(
+                            "Delete the mesh and revert this layer (transform, warp, spline) \
+                             to its Original State",
+                        )
+                        .clicked()
+                {
+                    hapus_mesh = true;
+                }
+            });
+
+            if hapus_mesh {
+                if let Some((titik, segitiga, pin)) = proyek.hapus_mesh_layer(id_layer) {
+                    state_ui.tambah_log(
+                        "MESH",
+                        format!(
+                            "Removed Mesh '{}': {} points, {} triangles, {} spline pins — \
+                             reverted to Original State",
+                            id_layer, titik, segitiga, pin
+                        ),
+                    );
+                }
             }
         });
 

@@ -2,7 +2,7 @@ use crate::model::{
     hitung_bobot_vertex, hitung_fk_rantai, hitung_ik_dua_tulang, ModeKinematika, NodeHierarki,
     ProyekAnimus, TipeNode,
 };
-use crate::preferensi::KonfigurasiTema;
+use crate::preferensi::{KonfigurasiTema, PengaturanAplikasi};
 use crate::ui::{AlatViewport, StateAntarmuka};
 use egui::{Color32, Pos2, Rect, Sense, Stroke, Vec2};
 use std::collections::HashMap;
@@ -59,9 +59,10 @@ pub fn gambar_viewport(
     state_vp: &mut StateViewport,
     state_ui: &mut StateAntarmuka,
     tema: &KonfigurasiTema,
-    tampilkan_rulers: bool,
-    tampilkan_sumbu_tengah: bool,
+    pengaturan: &mut PengaturanAplikasi,
 ) {
+    let tampilkan_rulers = pengaturan.tampilkan_rulers;
+    let tampilkan_sumbu_tengah = pengaturan.tampilkan_sumbu_tengah;
     let area_penuh = ui.available_rect_before_wrap();
     let ukuran_ruler = if tampilkan_rulers { 20.0 } else { 0.0 };
 
@@ -585,6 +586,30 @@ pub fn gambar_viewport(
     if tampilkan_rulers {
         gambar_rulers(&painter, area_penuh, rect_kerja, tinggi_tab, ukuran_ruler, state_vp);
     }
+
+    // Toggle on/off Rulers & Guides langsung dari Viewport
+    gambar_toggle_guide(ctx, rect_kerja, pengaturan);
+}
+
+/// Chip melayang di pojok kanan-atas Viewport untuk menyalakan/mematikan Rulers & Guides.
+fn gambar_toggle_guide(ctx: &egui::Context, rect_kerja: Rect, pengaturan: &mut PengaturanAplikasi) {
+    egui::Area::new(egui::Id::new("toggle_guide_viewport"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(Pos2::new(rect_kerja.max.x - 184.0, rect_kerja.min.y + 8.0))
+        .show(ctx, |ui| {
+            egui::Frame::none()
+                .fill(Color32::from_rgba_unmultiplied(20, 20, 22, 205))
+                .rounding(6.0)
+                .inner_margin(egui::Margin::symmetric(8.0, 3.0))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.checkbox(&mut pengaturan.tampilkan_rulers, "Rulers")
+                            .on_hover_text("Show / hide the pixel ruler along the top and left edges");
+                        ui.checkbox(&mut pengaturan.tampilkan_sumbu_tengah, "Guides")
+                            .on_hover_text("Show / hide the guideline lines on the canvas");
+                    });
+                });
+        });
 }
 
 fn state_ui_terpilih(proyek: &ProyekAnimus, id: &str) -> bool {

@@ -217,4 +217,110 @@ mod tests {
 
         std::fs::remove_dir_all(&akar).ok();
     }
+
+    #[test]
+    fn uji_hapus_spline_pin_sinkron_dan_nomori_ulang() {
+        let mut proyek = ProyekAnimus::baru("Spline Sync");
+        proyek
+            .folder_character
+            .daftar_anak
+            .push(NodeHierarki::buat_node_baru(
+                "Neck".to_string(),
+                TipeNode::RasterLayer,
+            ));
+        proyek.peta_mesh.insert(
+            "Neck".to_string(),
+            bangun_auto_mesh("Neck", 100.0, 100.0, &ParameterAutoMesh::default()),
+        );
+
+        let mut id_pin: Vec<String> = Vec::new();
+        for i in 0..8 {
+            id_pin.push(
+                proyek
+                    .tambah_spline_pin_pada_layer("Neck", [i as f32 * 10.0, 0.0])
+                    .unwrap(),
+            );
+        }
+        assert_eq!(proyek.daftar_spline_deformer[0].daftar_pin.len(), 8);
+
+        // Hapus Pin 1..6 seperti tombol Delete di panel Hierarchy
+        // (setelah tiap penghapusan, nama pin yang tersisa dinomori ulang)
+        for _ in 0..6 {
+            let id_sekarang = proyek.daftar_spline_deformer[0].daftar_pin[0]
+                .id_unik
+                .clone();
+            assert!(proyek.hapus_spline_pin(&id_sekarang));
+        }
+        let spline = &proyek.daftar_spline_deformer[0];
+        assert_eq!(spline.daftar_pin.len(), 2, "data pin harus ikut terhapus");
+        assert_eq!(spline.daftar_pin[0].id_unik, "Spline Deformer Pin 1");
+        assert_eq!(spline.daftar_pin[1].id_unik, "Spline Deformer Pin 2");
+        assert!(proyek.cari_node("Spline Deformer Pin 2").is_some());
+        assert!(
+            proyek.cari_node(&id_pin[7]).is_none(),
+            "nama pin lama tidak boleh tersisa"
+        );
+
+        // Remove Mesh harus ikut menghapus sisa Spline Deformer Pin
+        let (_, _, pin_terhapus) = proyek.hapus_mesh_layer("Neck").expect("mesh harus ada");
+        assert_eq!(pin_terhapus, 2);
+        assert!(proyek.daftar_spline_deformer.is_empty());
+        assert!(!proyek.peta_mesh.contains_key("Neck"));
+        assert!(proyek.cari_node("Neck").unwrap().daftar_anak.is_empty());
+    }
+
+    #[test]
+    fn uji_hapus_pin_hierarchy_tidak_menghapus_pin_sisa() {
+        let mut proyek = ProyekAnimus::baru("Spline Delete");
+        proyek
+            .folder_character
+            .daftar_anak
+            .push(NodeHierarki::buat_node_baru(
+                "Body Neck R".to_string(),
+                TipeNode::RasterLayer,
+            ));
+        proyek.peta_mesh.insert(
+            "Body Neck R".to_string(),
+            bangun_auto_mesh("Body Neck R", 100.0, 100.0, &ParameterAutoMesh::default()),
+        );
+        for i in 0..3 {
+            proyek
+                .tambah_spline_pin_pada_layer("Body Neck R", [i as f32 * 20.0, 0.0])
+                .unwrap();
+        }
+
+        // Hapus pin nomor 2 (3 -> 2 pin). Node pin sisa harus ikut tersinkron dan
+        // tidak boleh ada node lain yang terhapus karena memakai ID lama hasil renumber.
+        proyek.hapus_node_hierarki("Spline Deformer Pin 2");
+        let spline = &proyek.daftar_spline_deformer[0];
+        assert_eq!(spline.daftar_pin.len(), 2);
+        assert_eq!(spline.daftar_pin[0].id_unik, "Spline Deformer Pin 1");
+        assert_eq!(spline.daftar_pin[1].id_unik, "Spline Deformer Pin 2");
+
+        let id_anak: Vec<String> = proyek
+            .cari_node("Body Neck R")
+            .unwrap()
+            .daftar_anak
+            .iter()
+            .map(|n| n.id_unik.clone())
+            .collect();
+        assert_eq!(id_anak.len(), 2, "node pin harus sinkron dengan data kurva");
+        assert_eq!(id_anak, vec!["Spline Deformer Pin 1", "Spline Deformer Pin 2"]);
+
+        // Hapus satu pin dari dua pin sisa: harus sisa satu, bukan terhapus semua.
+        proyek.hapus_node_hierarki("Spline Deformer Pin 2");
+        assert_eq!(proyek.daftar_spline_deformer[0].daftar_pin.len(), 1);
+        assert_eq!(
+            proyek.daftar_spline_deformer[0].daftar_pin[0].id_unik,
+            "Spline Deformer Pin 1"
+        );
+        let id_anak = &proyek.cari_node("Body Neck R").unwrap().daftar_anak;
+        assert_eq!(id_anak.len(), 1);
+        assert_eq!(id_anak[0].id_unik, "Spline Deformer Pin 1");
+
+        // Hapus pin terakhir: entri Spline Deformer dibuang total.
+        proyek.hapus_node_hierarki("Spline Deformer Pin 1");
+        assert!(proyek.daftar_spline_deformer.is_empty());
+        assert!(proyek.cari_node("Body Neck R").unwrap().daftar_anak.is_empty());
+    }
 }

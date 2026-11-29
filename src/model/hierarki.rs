@@ -149,6 +149,18 @@ impl NodeHierarki {
         None
     }
 
+    /// Menghapus node (beserta subtree-nya) berdasarkan ID unik secara rekursif.
+    /// Mengembalikan `true` jika ada node yang dihapus.
+    pub fn hapus_node(&mut self, target_id: &str) -> bool {
+        let jumlah_awal = self.daftar_anak.len();
+        self.daftar_anak.retain(|n| n.id_unik != target_id);
+        let mut terhapus = self.daftar_anak.len() != jumlah_awal;
+        for anak in &mut self.daftar_anak {
+            terhapus |= anak.hapus_node(target_id);
+        }
+        terhapus
+    }
+
     /// Mencari node secara mutable berdasarkan ID unik.
     pub fn cari_node_mut(&mut self, target_id: &str) -> Option<&mut NodeHierarki> {
         if self.id_unik == target_id {
