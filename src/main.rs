@@ -270,6 +270,61 @@ mod tests {
     }
 
     #[test]
+    fn uji_spline_pin_baru_tidak_mengubah_bentuk_mesh() {
+        let mut proyek = ProyekAnimus::baru("Spline Retain");
+        proyek
+            .folder_character
+            .daftar_anak
+            .push(NodeHierarki::buat_node_baru(
+                "Body Neck R".to_string(),
+                TipeNode::RasterLayer,
+            ));
+        proyek.peta_mesh.insert(
+            "Body Neck R".to_string(),
+            bangun_auto_mesh("Body Neck R", 300.0, 200.0, &ParameterAutoMesh::default()),
+        );
+        let titik_uji = [
+            [0.0f32, 0.0f32],
+            [150.0, 100.0],
+            [300.0, 200.0],
+            [-80.0, 260.0],
+            [40.0, 40.0],
+        ];
+
+        // Satu pin: tidak ada deformasi.
+        proyek
+            .tambah_spline_pin_pada_layer("Body Neck R", [40.0, 40.0])
+            .unwrap();
+        for t in titik_uji {
+            let hasil = proyek.daftar_spline_deformer[0].deformasi_titik_spline(t);
+            assert!((hasil[0] - t[0]).abs() < 1e-3 && (hasil[1] - t[1]).abs() < 1e-3);
+        }
+
+        // Pin kedua ditambahkan tetapi belum digeser: bentuk mesh harus tetap sama.
+        proyek
+            .tambah_spline_pin_pada_layer("Body Neck R", [240.0, 180.0])
+            .unwrap();
+        for t in titik_uji {
+            let hasil = proyek.daftar_spline_deformer[0].deformasi_titik_spline(t);
+            assert!(
+                (hasil[0] - t[0]).abs() < 1e-3 && (hasil[1] - t[1]).abs() < 1e-3,
+                "pin baru tanpa geser tidak boleh mengubah bentuk {t:?} -> {hasil:?}"
+            );
+        }
+
+        // Setelah Pin 1 digeser 20 px ke kiri, area dekat pin ikut bergeser sedangkan
+        // area jauh di luar radius pengaruh tetap hampir diam.
+        proyek.daftar_spline_deformer[0].daftar_pin[0].posisi_saat_ini = [20.0, 40.0];
+        let dekat = proyek.daftar_spline_deformer[0].deformasi_titik_spline([40.0, 40.0]);
+        assert!(dekat[0] < 25.0, "titik dekat pin harus ikut bergeser: {dekat:?}");
+        let jauh = proyek.daftar_spline_deformer[0].deformasi_titik_spline([-80.0, 260.0]);
+        assert!(
+            (jauh[0] + 80.0).abs() < 5.0 && (jauh[1] - 260.0).abs() < 5.0,
+            "titik jauh tidak boleh ikut terdeformasi: {jauh:?}"
+        );
+    }
+
+    #[test]
     fn uji_hapus_pin_hierarchy_tidak_menghapus_pin_sisa() {
         let mut proyek = ProyekAnimus::baru("Spline Delete");
         proyek

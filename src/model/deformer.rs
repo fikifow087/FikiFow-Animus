@@ -211,55 +211,83 @@ impl DataSplineDeformer {
         }
     }
 
-    /// Menghitung deformasi kurva berbasis proyeksi ortogonal dan kelengkungan tangensial
-    /// sehingga volume & proporsi gambar tetap terjaga saat ditekuk.
+    /// Menghitung deformasi kurva sebagai medan pergeseran (displacement field) pin.
+    ///
+    /// Selama pin belum digeser (`posisi_saat_ini == posisi_awal`), hasilnya identik
+    /// dengan `titik_awal` sehingga bentuk mesh & tekstur tetap utuh saat pin baru
+    /// ditambahkan. Pergeseran tiap pin disebar ke vertex di sekitarnya memakai bobot
+    /// jarak terhadap segmen kurva, jadi area jauh tetap mempertahankan bentuk aslinya.
     pub fn deformasi_titik_spline(&self, titik_awal: [f32; 2]) -> [f32; 2] {
         if self.daftar_pin.len() < 2 {
             return titik_awal;
         }
 
-        // Cari segmen spline awal terdekat (orthogonal projection)
-        let mut jarak_terdekat = f32::MAX;
-        let mut indeks_segmen = 0usize;
-        let mut t_terdekat = 0.0f32;
-        let mut offset_normal = 0.0f32;
+        let mut total_bobot = 0.0f32;
+        let mut geser_total = [0.0f32, 0.0f32];
 
         for i in 0..(self.daftar_pin.len() - 1) {
-            let a = self.daftar_pin[i].posisi_awal;
-            let b = self.daftar_pin[i + 1].posisi_awal;
-            let ab = [b[0] - a[0], b[1] - a[1]];
-            let len_sq = ab[0] * ab[0] + ab[1] * ab[1];
-            if len_sq < 1e-4 {
+            let pin_a = &self.daftar_pin[i];
+            let pin_b = &self.daftar_pin[i + 1];
+            let ab = [
+                pin_b.posisi_awal[0] - pin_a.posisi_awal[0],
+                pin_b.posisi_awal[1] - pin_a.posisi_awal[1],
+            ];
+            let panjang_sq = ab[0] * ab[0] + ab[1] * ab[1];
+            if panjang_sq < 1e-4 {
                 continue;
             }
-            let ap = [titik_awal[0] - a[0], titik_awal[1] - a[1]];
-            let t = ((ap[0] * ab[0] + ap[1] * ab[1]) / len_sq).clamp(0.0, 1.0);
-            let proj = [a[0] + t * ab[0], a[1] + t * ab[1]];
-            let dx = titik_awal[0] - proj[0];
-            let dy = titik_awal[1] - proj[1];
+
+            // Proyeksi ortogonal titik ke segmen kurva awal
+            let ap = [
+                titik_awal[0] - pin_a.posisi_awal[0],
+                titik_awal[1] - pin_a.posisi_awal[1],
+            ];
+            let t = ((ap[0] * ab[0] + ap[1] * ab[1]) / panjang_sq).clamp(0.0, 1.0);
+            let proyeksi = [
+                pin_a.posisi_awal[0] + t * ab[0],
+                pin_a.posisi_awal[1] + t * ab[1],
+            ];
+            let dx = titik_awal[0] - proyeksi[0];
+            let dy = titik_awal[1] - proyeksi[1];
             let jarak = (dx * dx + dy * dy).sqrt();
-            if jarak < jarak_terdekat {
-                jarak_terdekat = jarak;
-                indeks_segmen = i;
-                t_terdekat = t;
-                let len = len_sq.sqrt();
-                let nx = -ab[1] / len;
-                let ny = ab[0] / len;
-                offset_normal = dx * nx + dy * ny;
+
+            // Bobot lokal: 1 di atas kurva dan menghilang di luar radius pengaruh segmen
+            let radius = (panjang_sq.sqrt() * 0.75).max(8.0);
+            let rasio = jarak / radius;
+            let bobot = 1.0 / (1.0 + rasio * rasio).powi(2);
+            if bobot <= 1e-4 {
+                continue;
             }
+
+            // Pergeseran pin pada titik proyeksi (interpolasi linear sepanjang segmen)
+            let geser_a = [
+                pin_a.posisi_saat_ini[0] - pin_a.posisi_awal[0],
+                pin_a.posisi_saat_ini[1] - pin_a.posisi_awal[1],
+            ];
+            let geser_b = [
+                pin_b.posisi_saat_ini[0] - pin_b.posisi_awal[0],
+                pin_b.posisi_saat_ini[1] - pin_b.posisi_awal[1],
+            ];
+            geser_total[0] += bobot * (geser_a[0] + t * (geser_b[0] - geser_a[0]));
+            geser_total[1] += bobot * (geser_a[1] + t * (geser_b[1] - geser_a[1]));
+            total_bobot += bobot;
         }
 
-        // Proyeksikan kembali ke segmen spline saat ini dengan mempertahankan offset normal
-        let a_baru = self.daftar_pin[indeks_segmen].posisi_saat_ini;
-        let b_baru = self.daftar_pin[indeks_segmen + 1].posisi_saat_ini;
-        let ab_baru = [b_baru[0] - a_baru[0], b_baru[1] - a_baru[1]];
-        let len_baru = (ab_baru[0] * ab_baru[0] + ab_baru[1] * ab_baru[1]).sqrt().max(1e-4);
-        let nx_baru = -ab_baru[1] / len_baru;
-        let ny_baru = ab_baru[0] / len_baru;
+        if total_bobot <= 1e-4 {
+            return titik_awal;
+        }
+
+        // Normalisasi hanya saat bobot menumpuk (area dekat beberapa segmen) agar area
+        // jauh tetap memakai bobot kecilnya sendiri dan tidak ikut bergeser penuh.
+        let skala = if total_bobot > 1.0 {
+            1.0 / total_bobot
+        } else {
+            1.0
+        };
 
         [
-            a_baru[0] + t_terdekat * ab_baru[0] + offset_normal * nx_baru,
-            a_baru[1] + t_terdekat * ab_baru[1] + offset_normal * ny_baru,
+            titik_awal[0] + geser_total[0] * skala,
+            titik_awal[1] + geser_total[1] * skala,
         ]
     }
 }
