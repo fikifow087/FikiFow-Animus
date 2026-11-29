@@ -1,0 +1,78 @@
+# AGENTS.md — FIKIFOW Animus v0.1 Prototype
+
+Panduan konteks proyek untuk coding AI agent agar dapat langsung melanjutkan pengembangan tanpa kehilangan konteks.
+
+---
+
+## 1. Ringkasan Proyek
+**FIKIFOW Animus** adalah aplikasi 2D Rigging & Tweening Animation Suite berbasis Rust (`eframe` / `egui` 0.29 + `glow` OpenGL), ditujukan agar ringan di RAM dan berjalan lancar di **legacy integrated GPUs** (Intel HD Graphics 3000/4000, OpenGL 2.1/3.0+, tanpa Vulkan/DX12).
+
+---
+
+## 2. Build, Test, dan Toolchain (WAJIB)
+Mesin Windows ini **tidak** menggunakan MSVC (`link.exe`). Selalu gunakan toolchain GNU (`MinGW-w64`):
+
+```powershell
+# Unit tests
+cargo +stable-x86_64-pc-windows-gnu test
+
+# Build release
+cargo +stable-x86_64-pc-windows-gnu build --release
+
+# Jalankan aplikasi release
+.\target\release\fikifow_animus.exe
+```
+
+---
+
+## 3. Konvensi Kode & UI
+- **Penamaan internal Rust**: Bahasa Indonesia untuk variabel, fungsi, struct, dan komentar (mis. `NodeHierarki`, `ProyekAnimus`, `daftar_warp_deformer`).
+- **Istilah teknis grafis/animasi**: Tetap gunakan bahasa Inggris standar (`Mesh`, `Bone`, `FK`, `IK`, `Warp Deformer`, `Spline Deformer`, `Clipping Mask`, `Dopesheet`, `Weight Paint`).
+- **Seluruh teks UI**: 100% **English** (menu, tombol, label inspector, log konsol UI).
+- **Immutable Root Folders**: `Character`, `Bone`, dan `Warp Deformer` adalah folder root sistem — tidak boleh bisa dihapus oleh user, dan ditampilkan berwarna merah di panel Hierarchy (`src/ui/hierarki_panel.rs`).
+
+---
+
+## 4. Peta Arsitektur (`src/`)
+- `src/main.rs` — Entry point aplikasi GUI (`eframe` + `glow`), panic hook crash log, dan mode CLI `--mcp`.
+- `src/debug_log.rs` — Menulis `fikifow_animus_debug.log` & `fikifow_animus_crash_log.txt` di sebelah `.exe`.
+- `src/model/`
+  - `proyek.rs` — `ProyekAnimus`, penyimpanan/lookup node, state awal (`Original State`), bone, deformer.
+  - `hierarki.rs` — `NodeHierarki`, `TipeNode`, `KategoriRoot`, validasi ID unik.
+  - `mesh.rs` — `DataMesh`, `VertexMesh`, `SegitigaMesh`, `bangun_auto_mesh()` (pakai `delaunator`).
+  - `tulang.rs` — `DataBone`, solver FK rantai & IK 2-tulang (`hitung_fk_rantai`, `hitung_ik_dua_tulang`).
+  - `deformer.rs` — `DataWarpDeformer` (2D Grid Cage FFD bilinear) & `DataSplineDeformer`.
+  - `animasi.rs` — Dopesheet, keyframe, timeline playback.
+- `src/importer/psd_importer.rs` — Parser `.psd` async (background thread) dengan auto-trim, downscale `> 1024 px`, Ignore List (Adjustment/FX/Filter), dan `terapkan_hasil_impor_psd()`.
+- `src/ui/`
+  - `mod.rs` — `StateAntarmuka` (alat aktif, state dialog, `perlu_reset_cache_tekstur`, log konsol F1).
+  - `app.rs` — Layout utama bergaya Affinity v3 (Toolbar, Hierarchy kiri, Viewport tengah, Inspector kanan, Dopesheet bawah).
+  - `viewport.rs` — Render kanvas checkerboard, rulers, sumbu tengah, tekstur GPU (`egui::Mesh` terdeformasi saat punya Mesh/Warp/Spline, atau `image` biasa), wireframe, Weight Paint, dan interaksi drag titik kontrol Warp/Spline/Bone.
+  - `hierarki_panel.rs` — Tree Hierarchy, visibility toggle, context menu (`Auto Mesh`, `Create Bone`, `Create Warp Deformer`, `Move Up/Down`, `Delete`).
+  - `inspector_panel.rs` — Properti node/mesh/bone/warp terpilih.
+  - `dopesheet_panel.rs` — Timeline & keyframe.
+  - `jendela_khusus.rs` — Dialog mengambang (Import PSD async, Clipping Mask, Bind To Layer, Console F1).
+- `src/preferensi/tema.rs` — Loader tema Dark/Light dari `Preferences/Themes/`.
+- `src/mcp/server_mcp.rs` — Server MCP JSON-RPC 2.0 (TCP port `7420` & `--mcp` stdio).
+
+---
+
+## 5. Known Quirks & Perbaikan Penting yang Sudah Diterapkan
+Jangan sampai regresi pada poin-poin berikut:
+1. **Quirk `psd` crate `0.3.5` (`src/importer/psd_importer.rs`)**:
+   - `layer.visible()`, `grup.visible()`, dan `layer.is_clipping_mask()` mengembalikan nilai **terbalik** — wajib dinegasikan (`!layer.visible()`, `!grup.visible()`, `!layer.is_clipping_mask()`).
+   - `psd.layers()` sudah berurutan **atas-ke-bawah** (indeks `0` = layer paling atas di Photoshop). Jangan di-`.rev()`, gunakan indeks ascending (`ia.cmp(&ib)`) dan `min` untuk `indeks_teratas_grup`.
+2. **Hemat RAM & Viewport Smooth (`src/ui/viewport.rs` & `psd_importer.rs`)**:
+   - `DataGambarLayer.piksel_rgba` bertipe `Option<Vec<u8>>`; `unggah_tekstur_dan_bebaskan_ram()` membebaskan buffer CPU setelah tekstur masuk ke `tekstur_cache` GPU.
+   - `StateViewport.semua_tekstur_siap` bertindak sebagai *dirty flag* agar traversal node tidak dijalankan setiap frame saat pan/drag. Flag ini di-reset via `StateAntarmuka.perlu_reset_cache_tekstur = true` setelah impor PSD baru selesai.
+3. **Warp / Spline Textured Deformation (`src/ui/viewport.rs`)**:
+   - Layer yang memiliki Mesh (`peta_mesh`) atau terikat ke Warp/Spline Deformer **harus** dirender sebagai `egui::Mesh` bertekstur (`painter_kerja.add(egui::Shape::mesh(...))`), bukan `painter_kerja.image(...)`, agar gambar ikut melengkung bersama wireframe.
+4. **Drag Titik Kontrol Responsif (`src/ui/viewport.rs`)**:
+   - Gunakan `primary_pressed()` + radius `18 px` (pilih kandidat terdekat) + update selama `primary_down()` memakai `latest_pos()`, bukan `drag_started_by` / `respon_vp.dragged()`.
+
+---
+
+## 6. Status Terakhir (Per 2026-11-30)
+- `cargo +stable-x86_64-pc-windows-gnu test`: **3 passed, 0 failed**.
+- `cargo +stable-x86_64-pc-windows-gnu build --release`: sukses (`target\release\fikifow_animus.exe`, ~15 MB).
+- Fitur inti v0.1 Prototype (PSD Importer hemat RAM + urutan layer sesuai Photoshop, Viewport bebas lag, Textured Warp Mesh + drag titik kontrol responsif, Hierarchy kontras tinggi + root folder merah, FK/IK Bone, Dopesheet, MCP port 7420) sudah terimplementasi dan terkompilasi.
