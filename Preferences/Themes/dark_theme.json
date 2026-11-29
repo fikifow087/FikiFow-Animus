@@ -1,0 +1,34 @@
+{
+  "nama_tema": "Affinity Dark",
+  "jenis": "Dark",
+  "warna_latar_panel": [
+    36,
+    36,
+    38
+  ],
+  "warna_latar_viewport": [
+    24,
+    24,
+    26
+  ],
+  "warna_aksen_utama": [
+    68,
+    138,
+    255
+  ],
+  "warna_teks": [
+    230,
+    232,
+    236
+  ],
+  "warna_tulang": [
+    255,
+    196,
+    64
+  ],
+  "warna_warp_grid": [
+    80,
+    210,
+    160
+  ]
+}

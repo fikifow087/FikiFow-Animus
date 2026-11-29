@@ -1,0 +1,206 @@
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+
+/// Kategori folder utama yang tidak dapat dihapus (Immutable Root Folders).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum KategoriRoot {
+    Character,
+    Bone,
+    WarpDeformer,
+}
+
+impl KategoriRoot {
+    pub fn nama_tampilan(&self) -> &'static str {
+        match self {
+            KategoriRoot::Character => "Character",
+            KategoriRoot::Bone => "Bone",
+            KategoriRoot::WarpDeformer => "Warp Deformer",
+        }
+    }
+
+    pub fn boleh_buat_subfolder(&self) -> bool {
+        matches!(self, KategoriRoot::Character)
+    }
+}
+
+/// Jenis node di dalam Hierarchy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TipeNode {
+    FolderRoot(KategoriRoot),
+    Group,
+    RasterLayer,
+    Bone,
+    WarpDeformer,
+    SplineDeformerPin,
+}
+
+/// Transformasi 2D dasar untuk setiap node.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Transformasi2D {
+    pub posisi: [f32; 2],
+    pub rotasi_derajat: f32,
+    pub skala: [f32; 2],
+}
+
+impl Default for Transformasi2D {
+    fn default() -> Self {
+        Self {
+            posisi: [0.0, 0.0],
+            rotasi_derajat: 0.0,
+            skala: [1.0, 1.0],
+        }
+    }
+}
+
+/// Snapshot kondisi awal untuk fitur Revert To Original State & Update As Original State.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StateAwal {
+    pub transformasi: Transformasi2D,
+    pub titik_vertex_awal: Vec<[f32; 2]>,
+    pub titik_kontrol_warp_awal: Vec<[f32; 2]>,
+}
+
+/// Data gambar raster (piksel_rgba dibebaskan dari RAM CPU setelah diunggah ke tekstur GPU).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DataGambarLayer {
+    pub lebar: u32,
+    pub tinggi: u32,
+    /// Piksel RGBA8 (opsional agar bisa dibebaskan setelah upload ke GPU)
+    pub piksel_rgba: Option<Vec<u8>>,
+}
+
+/// Satu node/layer di dalam sistem Hierarchy.
+/// Nama (`id_unik`) diperlakukan sebagai Primary Identifier yang wajib unik.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NodeHierarki {
+    pub id_unik: String,
+    pub tipe: TipeNode,
+    pub terlihat: bool,
+    pub terkunci: bool,
+    pub terbuka_di_ui: bool,
+    pub opasitas_persen: f32,
+    pub transformasi: Transformasi2D,
+    pub state_awal: Option<StateAwal>,
+    pub daftar_anak: Vec<NodeHierarki>,
+    /// Daftar ID layer masker untuk Clipping Mask multi-target.
+    pub daftar_clipping_mask: Vec<String>,
+    /// Data gambar opsional (untuk RasterLayer).
+    #[serde(skip)]
+    pub data_gambar: Option<DataGambarLayer>,
+}
+
+impl NodeHierarki {
+    pub fn buat_folder_root(kategori: KategoriRoot) -> Self {
+        Self {
+            id_unik: kategori.nama_tampilan().to_string(),
+            tipe: TipeNode::FolderRoot(kategori),
+            terlihat: true,
+            terkunci: false,
+            terbuka_di_ui: true,
+            opasitas_persen: 100.0,
+            transformasi: Transformasi2D::default(),
+            state_awal: None,
+            daftar_anak: Vec::new(),
+            daftar_clipping_mask: Vec::new(),
+            data_gambar: None,
+        }
+    }
+
+    pub fn buat_node_baru(id_unik: String, tipe: TipeNode) -> Self {
+        let transformasi = Transformasi2D::default();
+        let state_awal = Some(StateAwal {
+            transformasi,
+            titik_vertex_awal: Vec::new(),
+            titik_kontrol_warp_awal: Vec::new(),
+        });
+        Self {
+            id_unik,
+            tipe,
+            terlihat: true,
+            terkunci: false,
+            terbuka_di_ui: true,
+            opasitas_persen: 100.0,
+            transformasi,
+            state_awal,
+            daftar_anak: Vec::new(),
+            daftar_clipping_mask: Vec::new(),
+            data_gambar: None,
+        }
+    }
+
+    /// Mengumpulkan seluruh ID unik di dalam subtree node ini.
+    pub fn kumpulkan_semua_id(&self, hasil: &mut HashSet<String>) {
+        hasil.insert(self.id_unik.clone());
+        for anak in &self.daftar_anak {
+            anak.kumpulkan_semua_id(hasil);
+        }
+    }
+
+    /// Mencari node secara rekursif berdasarkan ID unik.
+    pub fn cari_node(&self, target_id: &str) -> Option<&NodeHierarki> {
+        if self.id_unik == target_id {
+            return Some(self);
+        }
+        for anak in &self.daftar_anak {
+            if let Some(ditemukan) = anak.cari_node(target_id) {
+                return Some(ditemukan);
+            }
+        }
+        None
+    }
+
+    /// Mencari node secara mutable berdasarkan ID unik.
+    pub fn cari_node_mut(&mut self, target_id: &str) -> Option<&mut NodeHierarki> {
+        if self.id_unik == target_id {
+            return Some(self);
+        }
+        for anak in &mut self.daftar_anak {
+            if let Some(ditemukan) = anak.cari_node_mut(target_id) {
+                return Some(ditemukan);
+            }
+        }
+        None
+    }
+}
+
+/// Jenis objek untuk aturan Auto-Prefix ID.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JenisAutoPrefix {
+    Bone,
+    WarpDeformer,
+    SplineDeformerPin(usize),
+}
+
+/// Menghasilkan format ID otomatis sesuai tabel Section 4.2 PRD:
+/// - Bone pada "Head 1" -> "B - Head 1"
+/// - Warp Deformer pada "Face 1" -> "WD - Face 1"
+/// - Spline Deformer Pin -> "Spline Deformer Pin 1..N"
+pub fn buat_id_otomatis(
+    jenis: JenisAutoPrefix,
+    nama_layer_target: &str,
+    id_terpakai: &HashSet<String>,
+) -> String {
+    let kandidat_dasar = match jenis {
+        JenisAutoPrefix::Bone => format!("B - {}", nama_layer_target),
+        JenisAutoPrefix::WarpDeformer => format!("WD - {}", nama_layer_target),
+        JenisAutoPrefix::SplineDeformerPin(nomor) => format!("Spline Deformer Pin {}", nomor),
+    };
+
+    if !id_terpakai.contains(&kandidat_dasar) {
+        return kandidat_dasar;
+    }
+
+    let mut indeks = 2;
+    loop {
+        let kandidat = format!("{} ({})", kandidat_dasar, indeks);
+        if !id_terpakai.contains(&kandidat) {
+            return kandidat;
+        }
+        indeks += 1;
+    }
+}
+
+/// Memvalidasi apakah sebuah nama layer unik terhadap himpunan ID yang sudah ada.
+pub fn validasi_nama_unik(kandidat: &str, id_terpakai: &HashSet<String>) -> bool {
+    !kandidat.trim().is_empty() && !id_terpakai.contains(kandidat)
+}

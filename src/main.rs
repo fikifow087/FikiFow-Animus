@@ -1,0 +1,146 @@
+mod debug_log;
+mod importer;
+mod mcp;
+mod model;
+mod preferensi;
+mod ui;
+
+use debug_log::{pasang_panic_hook_crash_log, tulis_log_file};
+use mcp::jalankan_mcp_stdio;
+use model::ProyekAnimus;
+use std::sync::{Arc, Mutex};
+use ui::AplikasiAnimus;
+
+fn main() -> eframe::Result<()> {
+    pasang_panic_hook_crash_log();
+    tulis_log_file("APP", "FIKIFOW Animus v0.1 Prototype started.");
+
+    let proyek_bersama = Arc::new(Mutex::new(ProyekAnimus::baru(
+        "Bakso Buyer Newer Model - FIKIFOW",
+    )));
+
+    // Jika dijalankan dengan argumen `--mcp`, jalankan mode MCP stdio tanpa GUI
+    if std::env::args().any(|a| a == "--mcp") {
+        jalankan_mcp_stdio(proyek_bersama);
+        return Ok(());
+    }
+
+    // Konfigurasi NativeOptions khusus OpenGL (glow) untuk kompatibilitas Intel HD 3000/4000 (tanpa Vulkan/DX12)
+    let opsi_native = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("FIKIFOW Animus v0.1 Prototype")
+            .with_inner_size([1280.0, 800.0])
+            .with_min_inner_size([1024.0, 720.0]),
+        renderer: eframe::Renderer::Glow,
+        ..Default::default()
+    };
+
+    eframe::run_native(
+        "FIKIFOW Animus",
+        opsi_native,
+        Box::new(move |cc| Ok(Box::new(AplikasiAnimus::baru(cc, Arc::clone(&proyek_bersama))))),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::importer::acak_nama_duplikat;
+    use crate::mcp::proses_permintaan_mcp;
+    use crate::model::{
+        bangun_auto_mesh, hitung_ik_dua_tulang, validasi_nama_unik, KategoriRoot, NodeHierarki,
+        ParameterAutoMesh, ProyekAnimus, TipeNode,
+    };
+
+    #[test]
+    fn uji_tiga_folder_root_bawaan_dan_keunikan_id() {
+        let mut proyek = ProyekAnimus::baru("Test Rig");
+        assert_eq!(proyek.folder_character.id_unik, "Character");
+        assert_eq!(proyek.folder_bone.id_unik, "Bone");
+        assert_eq!(proyek.folder_warp_deformer.id_unik, "Warp Deformer");
+        assert!(KategoriRoot::Character.boleh_buat_subfolder());
+        assert!(!KategoriRoot::Bone.boleh_buat_subfolder());
+        assert!(!KategoriRoot::WarpDeformer.boleh_buat_subfolder());
+
+        proyek
+            .folder_character
+            .daftar_anak
+            .push(NodeHierarki::buat_node_baru(
+                "Head 1".to_string(),
+                TipeNode::RasterLayer,
+            ));
+        let id_terpakai = proyek.kumpulkan_semua_id();
+        assert!(!validasi_nama_unik("Head 1", &id_terpakai));
+        assert!(validasi_nama_unik("Face 1", &id_terpakai));
+
+        let id_bone = proyek.tambah_bone_untuk_layer("Head 1", [0.0, 0.0], 80.0);
+        assert_eq!(id_bone, "B - Head 1");
+
+        let id_wd = proyek.tambah_warp_deformer_untuk_layer("Face 1", [0.0, 0.0], 200.0, 200.0);
+        assert_eq!(id_wd, "WD - Face 1");
+
+        let pin_1 = proyek
+            .tambah_spline_pin_pada_layer("Head 1", [10.0, 10.0])
+            .unwrap();
+        let pin_2 = proyek
+            .tambah_spline_pin_pada_layer("Head 1", [10.0, 50.0])
+            .unwrap();
+        assert_eq!(pin_1, "Spline Deformer Pin 1");
+        assert_eq!(pin_2, "Spline Deformer Pin 2");
+    }
+
+    #[test]
+    fn uji_acak_nama_duplikat_dan_auto_mesh() {
+        let proyek = ProyekAnimus::baru("Mesh Test");
+        let id_terpakai = proyek.kumpulkan_semua_id();
+        let acak = acak_nama_duplikat(&id_terpakai);
+        assert!(acak.starts_with("Layer_"));
+        assert_eq!(acak.len(), 11);
+
+        let mut param = ParameterAutoMesh::default();
+        param.outline_only = true;
+        let mesh_outline = bangun_auto_mesh("Rambut", 100.0, 200.0, &param);
+        assert!(mesh_outline.jumlah_titik() > 0);
+        assert!(mesh_outline.jumlah_segitiga() > 0);
+        assert!(mesh_outline.daftar_vertex.iter().all(|v| v.adalah_outline));
+
+        param.outline_only = false;
+        let mesh_penuh = bangun_auto_mesh("Rambut", 100.0, 200.0, &param);
+        assert!(mesh_penuh.jumlah_titik() > mesh_outline.jumlah_titik());
+    }
+
+    #[test]
+    fn uji_ik_dan_original_state_serta_mcp() {
+        let (r1, r2) = hitung_ik_dua_tulang([0.0, 0.0], 100.0, 100.0, [140.0, 0.0], false);
+        assert!(r1.is_finite() && r2.is_finite());
+
+        let mut proyek = ProyekAnimus::baru("MCP Test");
+        proyek
+            .folder_character
+            .daftar_anak
+            .push(NodeHierarki::buat_node_baru(
+                "Pupil".to_string(),
+                TipeNode::RasterLayer,
+            ));
+
+        // Uji MCP initialize & create_bone
+        let res_init = proses_permintaan_mcp(
+            &mut proyek,
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#,
+        );
+        assert_eq!(res_init["result"]["serverInfo"]["name"], "fikifow-animus-mcp");
+
+        let res_bone = proses_permintaan_mcp(
+            &mut proyek,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"create_bone","arguments":{"target_layer":"Pupil"}}}"#,
+        );
+        assert!(res_bone["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("B - Pupil"));
+
+        // Uji Original State
+        proyek.daftar_bone[0].rotasi_lokal_derajat = 45.0;
+        proyek.kembalikan_ke_state_awal("B - Pupil");
+        assert_eq!(proyek.daftar_bone[0].rotasi_lokal_derajat, 0.0);
+    }
+}

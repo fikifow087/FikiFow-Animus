@@ -1,0 +1,375 @@
+use crate::model::{bangun_auto_mesh, ModeKinematika, ProyekAnimus, TipeBezier, TipeNode};
+use crate::ui::{AlatViewport, StateAntarmuka};
+use egui::{Color32, RichText, Ui};
+
+/// Menggambar panel Inspector di sisi kanan.
+pub fn gambar_panel_inspector(
+    ui: &mut Ui,
+    proyek: &mut ProyekAnimus,
+    state_ui: &mut StateAntarmuka,
+) {
+    ui.heading("Inspector");
+    ui.separator();
+
+    let id_terpilih = match proyek.id_terpilih.clone() {
+        Some(id) => id,
+        None => {
+            ui.label("Select a Layer, Bone, or Warp Deformer in Hierarchy.");
+            return;
+        }
+    };
+
+    let tipe_node = proyek.cari_node(&id_terpilih).map(|n| n.tipe);
+    let tipe = match tipe_node {
+        Some(t) => t,
+        None => {
+            ui.label("Selected node not found.");
+            return;
+        }
+    };
+
+    egui::ScrollArea::vertical().show(ui, |ui| {
+        ui.label(RichText::new(format!("ID: {}", id_terpilih)).strong());
+        ui.add_space(4.0);
+
+        // Tombol Original State
+        ui.horizontal(|ui| {
+            if ui.button("Revert To Original State").clicked() {
+                proyek.kembalikan_ke_state_awal(&id_terpilih);
+                state_ui.tambah_log("STATE", format!("Reverted '{}' to Original State", id_terpilih));
+            }
+            if ui.button("Update As Original State").clicked() {
+                proyek.perbarui_sebagai_state_awal(&id_terpilih);
+                state_ui.tambah_log("STATE", format!("Updated '{}' as Original State", id_terpilih));
+            }
+        });
+        ui.separator();
+
+        match tipe {
+            TipeNode::RasterLayer | TipeNode::Group => {
+                gambar_inspector_layer(ui, proyek, state_ui, &id_terpilih);
+            }
+            TipeNode::Bone => {
+                gambar_inspector_bone(ui, proyek, state_ui, &id_terpilih);
+            }
+            TipeNode::WarpDeformer => {
+                gambar_inspector_warp_deformer(ui, proyek, state_ui, &id_terpilih);
+            }
+            _ => {
+                ui.label("No additional inspector properties for this node.");
+            }
+        }
+    });
+}
+
+fn gambar_inspector_layer(
+    ui: &mut Ui,
+    proyek: &mut ProyekAnimus,
+    state_ui: &mut StateAntarmuka,
+    id_layer: &str,
+) {
+    if let Some(node) = proyek.folder_character.cari_node_mut(id_layer) {
+        egui::CollapsingHeader::new("Transform & Opacity")
+            .default_open(true)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Pos X:");
+                    ui.add(egui::DragValue::new(&mut node.transformasi.posisi[0]).speed(1.0));
+                    ui.label("Y:");
+                    ui.add(egui::DragValue::new(&mut node.transformasi.posisi[1]).speed(1.0));
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Rotation:");
+                    ui.add(
+                        egui::DragValue::new(&mut node.transformasi.rotasi_derajat)
+                            .speed(0.5)
+                            .suffix("°"),
+                    );
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Opacity:");
+                    ui.add(egui::Slider::new(&mut node.opasitas_persen, 0.0..=100.0).suffix("%"));
+                });
+            });
+    }
+
+    // Auto Mesh Toolbox (Section 6.1)
+    egui::CollapsingHeader::new("Auto Mesh Toolbox")
+        .default_open(true)
+        .show(ui, |ui| {
+            let (lebar, tinggi) = proyek
+                .folder_character
+                .cari_node(id_layer)
+                .and_then(|n| n.data_gambar.as_ref())
+                .map(|g| (g.lebar as f32, g.tinggi as f32))
+                .unwrap_or((180.0, 180.0));
+
+            let mut param = proyek
+                .peta_mesh
+                .get(id_layer)
+                .map(|m| m.parameter.clone())
+                .unwrap_or_default();
+
+            if let Some(mesh) = proyek.peta_mesh.get(id_layer) {
+                ui.horizontal(|ui| {
+                    ui.label(format!("Point Count: {}", mesh.jumlah_titik()));
+                    ui.separator();
+                    ui.label(format!("Triangle Count: {}", mesh.jumlah_segitiga()));
+                });
+            } else {
+                ui.label("Point Count: 0 | Triangle Count: 0 (No Mesh yet)");
+            }
+
+            let mut berubah = false;
+            ui.checkbox(&mut param.auto_outline, "Auto Outline");
+            berubah |= ui
+                .add(egui::Slider::new(&mut param.outline_density, 4.0..=64.0).text("Outline Density"))
+                .changed();
+            berubah |= ui
+                .add(egui::Slider::new(&mut param.outline_expand, 0.0..=32.0).text("Outline Expand"))
+                .changed();
+
+            ui.checkbox(&mut param.auto_mesh, "Auto Mesh");
+            berubah |= ui
+                .checkbox(&mut param.outline_only, "Outline-Only Mode")
+                .changed();
+
+            if !param.outline_only {
+                berubah |= ui
+                    .add(egui::Slider::new(&mut param.mesh_density, 2.0..=24.0).text("Mesh Density"))
+                    .changed();
+                berubah |= ui
+                    .add(egui::Slider::new(&mut param.mesh_neatness, 0.0..=1.0).text("Mesh Neatness"))
+                    .changed();
+            }
+
+            if ui.button("Generate / Rebuild Mesh").clicked()
+                || (berubah && (param.auto_mesh || param.auto_outline))
+            {
+                let mesh_baru = bangun_auto_mesh(id_layer, lebar, tinggi, &param);
+                proyek.peta_mesh.insert(id_layer.to_string(), mesh_baru);
+            }
+        });
+
+    // Alat Weight Paint & Spline Mesh Deformer
+    if proyek.peta_mesh.contains_key(id_layer) {
+        egui::CollapsingHeader::new("Deformation Tools")
+            .default_open(true)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut state_ui.alat_aktif, AlatViewport::Select, "Select");
+                    ui.selectable_value(
+                        &mut state_ui.alat_aktif,
+                        AlatViewport::WeightPaint,
+                        "Weight Paint",
+                    );
+                    ui.selectable_value(
+                        &mut state_ui.alat_aktif,
+                        AlatViewport::SplinePin,
+                        "Spline Pin",
+                    );
+                });
+                if state_ui.alat_aktif == AlatViewport::WeightPaint {
+                    ui.add(
+                        egui::Slider::new(&mut state_ui.radius_kuas_weight, 5.0..=120.0)
+                            .text("Brush Radius"),
+                    );
+                    ui.add(
+                        egui::Slider::new(&mut state_ui.kekuatan_kuas_weight, 0.05..=1.0)
+                            .text("Strength"),
+                    );
+                    ui.checkbox(&mut state_ui.tambah_bobot_weight, "Add Weight (unchecked = Subtract)");
+                }
+            });
+    }
+
+    // Clipping Mask Section (Section 8)
+    egui::CollapsingHeader::new("Clipping Mask")
+        .default_open(true)
+        .show(ui, |ui| {
+            let daftar_mask = proyek
+                .folder_character
+                .cari_node(id_layer)
+                .map(|n| n.daftar_clipping_mask.clone())
+                .unwrap_or_default();
+
+            if daftar_mask.is_empty() {
+                ui.label("No clipping mask assigned.");
+            } else {
+                for id_mask in &daftar_mask {
+                    let valid = proyek.apakah_layer_ada_di_character(id_mask);
+                    let warna = if valid {
+                        Color32::from_rgb(70, 210, 110)
+                    } else {
+                        Color32::from_rgb(230, 75, 75)
+                    };
+                    ui.horizontal(|ui| {
+                        ui.colored_label(warna, "●");
+                        ui.label(id_mask);
+                    });
+                }
+            }
+
+            // Drop target langsung dari Hierarchy
+            if let Some(ref drag_id) = state_ui.id_drag_hierarki.clone() {
+                if drag_id != id_layer {
+                    let btn_drop = ui.button(format!("Drop '{}' here as Mask", drag_id));
+                    if btn_drop.clicked()
+                        || (btn_drop.hovered() && ui.input(|i| i.pointer.any_released()))
+                    {
+                        if let Some(node) = proyek.folder_character.cari_node_mut(id_layer) {
+                            if !node.daftar_clipping_mask.contains(drag_id) {
+                                node.daftar_clipping_mask.push(drag_id.clone());
+                            }
+                        }
+                        state_ui.id_drag_hierarki = None;
+                    }
+                }
+            }
+
+            if ui.button("Open / Show More").clicked() {
+                state_ui.jendela_clipping_mask_untuk = Some(id_layer.to_string());
+            }
+        });
+}
+
+fn gambar_inspector_bone(
+    ui: &mut Ui,
+    proyek: &mut ProyekAnimus,
+    state_ui: &mut StateAntarmuka,
+    id_bone: &str,
+) {
+    if let Some(bone) = proyek.daftar_bone.iter_mut().find(|b| b.id_unik == id_bone) {
+        ui.horizontal(|ui| {
+            ui.label("Kinematics:");
+            ui.selectable_value(&mut bone.mode_kinematika, ModeKinematika::FK, "FK");
+            ui.selectable_value(&mut bone.mode_kinematika, ModeKinematika::IK, "IK");
+        });
+        ui.horizontal(|ui| {
+            ui.label("Length:");
+            ui.add(egui::DragValue::new(&mut bone.panjang).range(10.0..=500.0));
+        });
+        ui.horizontal(|ui| {
+            ui.label("Rotation:");
+            ui.add(
+                egui::DragValue::new(&mut bone.rotasi_lokal_derajat)
+                    .speed(0.5)
+                    .suffix("°"),
+            );
+        });
+        if bone.mode_kinematika == ModeKinematika::IK {
+            ui.horizontal(|ui| {
+                ui.label("IK Target X:");
+                ui.add(egui::DragValue::new(&mut bone.target_ik.posisi_target[0]));
+                ui.label("Y:");
+                ui.add(egui::DragValue::new(&mut bone.target_ik.posisi_target[1]));
+            });
+            ui.checkbox(&mut bone.target_ik.balik_tekukan, "Flip Bend Direction");
+        }
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.label("Bind To Layer:");
+            if ui.button("Open").clicked() {
+                state_ui.jendela_bind_to_layer_untuk = Some(id_bone.to_string());
+            }
+        });
+    }
+}
+
+fn gambar_inspector_warp_deformer(
+    ui: &mut Ui,
+    proyek: &mut ProyekAnimus,
+    state_ui: &mut StateAntarmuka,
+    id_wd: &str,
+) {
+    if let Some(wd) = proyek
+        .daftar_warp_deformer
+        .iter_mut()
+        .find(|w| w.id_unik == id_wd)
+    {
+        let mut parent_teks = wd.parent_deformer.clone().unwrap_or_else(|| "None".to_string());
+        ui.horizontal(|ui| {
+            ui.label("Parent Deformer:");
+            if ui.text_edit_singleline(&mut parent_teks).changed() {
+                wd.parent_deformer = if parent_teks == "None" || parent_teks.trim().is_empty() {
+                    None
+                } else {
+                    Some(parent_teks)
+                };
+            }
+        });
+
+        ui.add(egui::Slider::new(&mut wd.opasitas_persen, 0.0..=100.0).text("Opacity (%)"));
+
+        ui.horizontal(|ui| {
+            ui.label("Multiply Color:");
+            ui.color_edit_button_rgba_unmultiplied(&mut wd.multiply_color);
+        });
+        ui.horizontal(|ui| {
+            ui.label("Screen Color:");
+            ui.color_edit_button_rgba_unmultiplied(&mut wd.screen_color);
+        });
+
+        ui.separator();
+        let mut div_w = wd.warp_division_w;
+        let mut div_h = wd.warp_division_h;
+        ui.horizontal(|ui| {
+            ui.label("Warp Division (W × H):");
+            ui.add(egui::DragValue::new(&mut div_w).range(1..=8));
+            ui.label("×");
+            ui.add(egui::DragValue::new(&mut div_h).range(1..=8));
+        });
+        if div_w != wd.warp_division_w || div_h != wd.warp_division_h {
+            wd.atur_divisi(div_w, div_h);
+        }
+
+        ui.horizontal(|ui| {
+            ui.label("Bezier Division (W × H):");
+            ui.add(egui::DragValue::new(&mut wd.bezier_division_w).range(1..=8));
+            ui.label("×");
+            ui.add(egui::DragValue::new(&mut wd.bezier_division_h).range(1..=8));
+        });
+
+        egui::ComboBox::from_label("Bezier Type")
+            .selected_text(wd.bezier_type.nama_tampilan())
+            .show_ui(ui, |ui| {
+                ui.selectable_value(
+                    &mut wd.bezier_type,
+                    TipeBezier::RetainControlStructure,
+                    TipeBezier::RetainControlStructure.nama_tampilan(),
+                );
+                ui.selectable_value(
+                    &mut wd.bezier_type,
+                    TipeBezier::Smooth,
+                    TipeBezier::Smooth.nama_tampilan(),
+                );
+            });
+
+        if ui.button("Reset bezier controllers").clicked() {
+            wd.reset_bezier_controllers();
+        }
+
+        ui.separator();
+        if let Some(pertama) = wd.titik_kontrol.first() {
+            ui.label(format!(
+                "Vertices Info (X, Y): ({:.1}, {:.1}) | Total: {}",
+                pertama[0],
+                pertama[1],
+                wd.titik_kontrol.len()
+            ));
+        }
+
+        ui.horizontal(|ui| {
+            ui.label("Original Shape:");
+            ui.checkbox(&mut wd.auto_update_original_shape, "Auto Update");
+        });
+
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.label("Bind To Layer:");
+            if ui.button("Open").clicked() {
+                state_ui.jendela_bind_to_layer_untuk = Some(id_wd.to_string());
+            }
+        });
+    }
+}
