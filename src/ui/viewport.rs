@@ -181,62 +181,121 @@ pub fn gambar_viewport(
                 .iter()
                 .all(|m| proyek.apakah_layer_ada_di_character(m));
 
+        // Cari Spline & Warp Deformer yang terikat pada layer ini (dipakai baik untuk tekstur maupun wireframe)
+        let spline_opt = proyek
+            .daftar_spline_deformer
+            .iter()
+            .find(|s| s.id_layer_mesh == node.id_unik);
+        let warp_opt = proyek
+            .daftar_warp_deformer
+            .iter()
+            .find(|w| w.daftar_layer_terikat.contains(&node.id_unik));
+        let mesh_opt = proyek.peta_mesh.get(&node.id_unik);
+
+        let hitung_posisi_vertex = |v_pos: [f32; 2]| -> Pos2 {
+            let mut p = [
+                v_pos[0] * node.transformasi.skala[0] + node.transformasi.posisi[0],
+                v_pos[1] * node.transformasi.skala[1] + node.transformasi.posisi[1],
+            ];
+            if let Some(sp) = spline_opt {
+                p = sp.deformasi_titik_spline(p);
+            }
+            if let Some(wd) = warp_opt {
+                p = wd.deformasi_titik(p);
+            }
+            state_vp.dunia_ke_layar(pusat_vp, p)
+        };
+
         // Gambar tekstur raster jika ada di cache GPU
         if let Some(ref gambar) = node.data_gambar {
             if let Some(tekstur) = state_vp.tekstur_cache.get(&node.id_unik) {
-                let pos_pusat = state_vp.dunia_ke_layar(pusat_vp, node.transformasi.posisi);
-                let zoom_saat_ini = state_vp.zoom;
-                let ukuran = Vec2::new(
-                    gambar.lebar as f32 * node.transformasi.skala[0] * zoom_saat_ini,
-                    gambar.tinggi as f32 * node.transformasi.skala[1] * zoom_saat_ini,
-                );
-                let rect_layer = Rect::from_center_size(pos_pusat, ukuran);
                 let alpha = ((node.opasitas_persen / 100.0).clamp(0.0, 1.0) * 255.0) as u8;
                 let tint = if memiliki_mask_aktif {
                     Color32::from_rgba_unmultiplied(235, 250, 255, alpha)
                 } else {
                     Color32::from_rgba_unmultiplied(255, 255, 255, alpha)
                 };
-                painter_kerja.image(
-                    tekstur.id(),
-                    rect_layer,
-                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                    tint,
-                );
+
+                if let Some(mesh) = mesh_opt {
+                    // Render tekstur mengikuti segitiga Mesh yang sudah terdeformasi Warp/Spline
+                    let mut egui_mesh = egui::Mesh::with_texture(tekstur.id());
+                    egui_mesh.vertices.reserve(mesh.daftar_vertex.len());
+                    for v in &mesh.daftar_vertex {
+                        egui_mesh.vertices.push(egui::epaint::Vertex {
+                            pos: hitung_posisi_vertex(v.posisi_saat_ini),
+                            uv: Pos2::new(v.uv[0], v.uv[1]),
+                            color: tint,
+                        });
+                    }
+                    for tri in &mesh.daftar_segitiga {
+                        if tri.indeks[0] < egui_mesh.vertices.len()
+                            && tri.indeks[1] < egui_mesh.vertices.len()
+                            && tri.indeks[2] < egui_mesh.vertices.len()
+                        {
+                            egui_mesh.add_triangle(
+                                tri.indeks[0] as u32,
+                                tri.indeks[1] as u32,
+                                tri.indeks[2] as u32,
+                            );
+                        }
+                    }
+                    painter_kerja.add(egui::Shape::mesh(egui_mesh));
+                } else if spline_opt.is_some() || warp_opt.is_some() {
+                    // Layer terikat Warp/Spline tanpa Auto Mesh: buat grid 8x8 agar tetap ter-warp halus
+                    let div = 8usize;
+                    let w_lokal = gambar.lebar as f32;
+                    let h_lokal = gambar.tinggi as f32;
+                    let mut egui_mesh = egui::Mesh::with_texture(tekstur.id());
+                    for iy in 0..=div {
+                        let fy = iy as f32 / div as f32;
+                        for ix in 0..=div {
+                            let fx = ix as f32 / div as f32;
+                            let lx = (fx - 0.5) * w_lokal;
+                            let ly = (fy - 0.5) * h_lokal;
+                            egui_mesh.vertices.push(egui::epaint::Vertex {
+                                pos: hitung_posisi_vertex([lx, ly]),
+                                uv: Pos2::new(fx, fy),
+                                color: tint,
+                            });
+                        }
+                    }
+                    let cols = div + 1;
+                    for iy in 0..div {
+                        for ix in 0..div {
+                            let i00 = (iy * cols + ix) as u32;
+                            let i10 = (iy * cols + ix + 1) as u32;
+                            let i01 = ((iy + 1) * cols + ix) as u32;
+                            let i11 = ((iy + 1) * cols + ix + 1) as u32;
+                            egui_mesh.add_triangle(i00, i10, i11);
+                            egui_mesh.add_triangle(i00, i11, i01);
+                        }
+                    }
+                    painter_kerja.add(egui::Shape::mesh(egui_mesh));
+                } else {
+                    let pos_pusat = state_vp.dunia_ke_layar(pusat_vp, node.transformasi.posisi);
+                    let zoom_saat_ini = state_vp.zoom;
+                    let ukuran = Vec2::new(
+                        gambar.lebar as f32 * node.transformasi.skala[0] * zoom_saat_ini,
+                        gambar.tinggi as f32 * node.transformasi.skala[1] * zoom_saat_ini,
+                    );
+                    let rect_layer = Rect::from_center_size(pos_pusat, ukuran);
+                    painter_kerja.image(
+                        tekstur.id(),
+                        rect_layer,
+                        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                        tint,
+                    );
+                }
             }
         }
 
         // Gambar Mesh wireframe & Weight Paint vertex jika layer memiliki Mesh
-        if let Some(mesh) = proyek.peta_mesh.get(&node.id_unik) {
+        if let Some(mesh) = mesh_opt {
             let terpilih = state_ui_terpilih(proyek, &node.id_unik);
             let warna_kawat = if terpilih {
                 Color32::from_rgba_unmultiplied(80, 200, 255, 160)
             } else {
                 Color32::from_rgba_unmultiplied(150, 150, 150, 55)
-            };
-
-            // Transformasi titik mesh (terapkan Spline & Warp Deformer jika terikat)
-            let spline_opt = proyek
-                .daftar_spline_deformer
-                .iter()
-                .find(|s| s.id_layer_mesh == node.id_unik);
-            let warp_opt = proyek
-                .daftar_warp_deformer
-                .iter()
-                .find(|w| w.daftar_layer_terikat.contains(&node.id_unik));
-
-            let hitung_posisi_vertex = |v_pos: [f32; 2]| -> Pos2 {
-                let mut p = [
-                    v_pos[0] + node.transformasi.posisi[0],
-                    v_pos[1] + node.transformasi.posisi[1],
-                ];
-                if let Some(sp) = spline_opt {
-                    p = sp.deformasi_titik_spline(p);
-                }
-                if let Some(wd) = warp_opt {
-                    p = wd.deformasi_titik(p);
-                }
-                state_vp.dunia_ke_layar(pusat_vp, p)
             };
 
             for tri in &mesh.daftar_segitiga {
@@ -319,6 +378,74 @@ pub fn gambar_viewport(
         }
     }
 
+    // Ambil input pointer langsung agar drag titik kontrol responsif seketika saat mouse ditekan
+    let (primary_pressed, primary_down, pointer_pos) = ctx.input(|i| {
+        (
+            i.pointer.primary_pressed(),
+            i.pointer.primary_down(),
+            i.pointer.latest_pos(),
+        )
+    });
+    let hover_pos_vp = respon_vp.hover_pos();
+
+    if !primary_down {
+        state_vp.titik_warp_sedang_diseret = None;
+        state_vp.pin_spline_sedang_diseret = None;
+        state_vp.bone_sedang_diseret = None;
+    } else if primary_pressed
+        && respon_vp.hovered()
+        && state_ui.alat_aktif == AlatViewport::Select
+    {
+        if let Some(pos_ptr) = pointer_pos {
+            let radius_klik = 18.0f32;
+            let mut kandidat_warp: Option<(String, usize, f32)> = None;
+            for wd in &proyek.daftar_warp_deformer {
+                for (idx, titik) in wd.titik_kontrol.iter().enumerate() {
+                    let jarak = pos_ptr.distance(state_vp.dunia_ke_layar(pusat_vp, *titik));
+                    if jarak < radius_klik
+                        && kandidat_warp.as_ref().map_or(true, |k| jarak < k.2)
+                    {
+                        kandidat_warp = Some((wd.id_unik.clone(), idx, jarak));
+                    }
+                }
+            }
+            if let Some((id_wd, idx, _)) = kandidat_warp {
+                state_vp.titik_warp_sedang_diseret = Some((id_wd, idx));
+            } else {
+                let mut kandidat_spline: Option<(String, usize, f32)> = None;
+                for spline in &proyek.daftar_spline_deformer {
+                    for (i, pin) in spline.daftar_pin.iter().enumerate() {
+                        let jarak =
+                            pos_ptr.distance(state_vp.dunia_ke_layar(pusat_vp, pin.posisi_saat_ini));
+                        if jarak < radius_klik
+                            && kandidat_spline.as_ref().map_or(true, |k| jarak < k.2)
+                        {
+                            kandidat_spline = Some((spline.id_layer_mesh.clone(), i, jarak));
+                        }
+                    }
+                }
+                if let Some((id_sp, idx, _)) = kandidat_spline {
+                    state_vp.pin_spline_sedang_diseret = Some((id_sp, idx));
+                } else {
+                    let pose_cek = hitung_fk_rantai(&mut proyek.daftar_bone);
+                    let mut kandidat_bone: Option<(String, f32)> = None;
+                    for (idx, (_, ujung, _)) in pose_cek.iter().enumerate() {
+                        let jarak = pos_ptr.distance(state_vp.dunia_ke_layar(pusat_vp, *ujung));
+                        if jarak < radius_klik
+                            && kandidat_bone.as_ref().map_or(true, |k| jarak < k.1)
+                        {
+                            kandidat_bone =
+                                Some((proyek.daftar_bone[idx].id_unik.clone(), jarak));
+                        }
+                    }
+                    if let Some((id_b, _)) = kandidat_bone {
+                        state_vp.bone_sedang_diseret = Some(id_b);
+                    }
+                }
+            }
+        }
+    }
+
     // Gambar & interaksi Warp Deformer (2D Grid Cage)
     let warna_warp = Color32::from_rgb(
         tema.warna_warp_grid[0],
@@ -349,24 +476,26 @@ pub fn gambar_viewport(
 
         // Titik kontrol draggable
         for (idx, titik) in wd.titik_kontrol.iter_mut().enumerate() {
-            let p_layar = state_vp.dunia_ke_layar(pusat_vp, *titik);
-            painter_kerja.circle_filled(p_layar, 4.5, warna_warp);
+            let sedang_diseret = state_vp
+                .titik_warp_sedang_diseret
+                .as_ref()
+                .map_or(false, |(id_aktif, idx_aktif)| {
+                    id_aktif == &wd.id_unik && *idx_aktif == idx
+                });
 
-            if state_ui.alat_aktif == AlatViewport::Select {
-                if respon_vp.drag_started_by(egui::PointerButton::Primary) {
-                    if let Some(pos_ptr) = respon_vp.interact_pointer_pos() {
-                        if pos_ptr.distance(p_layar) < 10.0 {
-                            state_vp.titik_warp_sedang_diseret = Some((wd.id_unik.clone(), idx));
-                        }
-                    }
+            if sedang_diseret && primary_down && state_ui.alat_aktif == AlatViewport::Select {
+                if let Some(pos_ptr) = pointer_pos {
+                    *titik = state_vp.layar_ke_dunia(pusat_vp, pos_ptr);
                 }
-                if let Some((ref id_aktif, idx_aktif)) = state_vp.titik_warp_sedang_diseret {
-                    if id_aktif == &wd.id_unik && idx_aktif == idx && respon_vp.dragged() {
-                        if let Some(pos_ptr) = respon_vp.interact_pointer_pos() {
-                            *titik = state_vp.layar_ke_dunia(pusat_vp, pos_ptr);
-                        }
-                    }
-                }
+            }
+
+            let p_layar = state_vp.dunia_ke_layar(pusat_vp, *titik);
+            let sedang_hover = hover_pos_vp.map_or(false, |hp| hp.distance(p_layar) < 16.0);
+            if sedang_diseret || sedang_hover {
+                painter_kerja.circle_filled(p_layar, 6.5, warna_warp);
+                painter_kerja.circle_stroke(p_layar, 6.5, Stroke::new(1.5, Color32::WHITE));
+            } else {
+                painter_kerja.circle_filled(p_layar, 4.5, warna_warp);
             }
         }
     }
@@ -374,6 +503,19 @@ pub fn gambar_viewport(
     // Gambar & interaksi Spline Mesh Deformer
     for spline in &mut proyek.daftar_spline_deformer {
         for i in 0..spline.daftar_pin.len() {
+            let sedang_diseret = state_vp
+                .pin_spline_sedang_diseret
+                .as_ref()
+                .map_or(false, |(id_aktif, idx_aktif)| {
+                    id_aktif == &spline.id_layer_mesh && *idx_aktif == i
+                });
+            if sedang_diseret && primary_down && state_ui.alat_aktif == AlatViewport::Select {
+                if let Some(pos_ptr) = pointer_pos {
+                    spline.daftar_pin[i].posisi_saat_ini =
+                        state_vp.layar_ke_dunia(pusat_vp, pos_ptr);
+                }
+            }
+
             let p_layar = state_vp.dunia_ke_layar(pusat_vp, spline.daftar_pin[i].posisi_saat_ini);
             if i + 1 < spline.daftar_pin.len() {
                 let p_next =
@@ -381,26 +523,11 @@ pub fn gambar_viewport(
                 painter_kerja
                     .line_segment([p_layar, p_next], Stroke::new(2.0, Color32::from_rgb(240, 120, 255)));
             }
-            painter_kerja.circle_filled(p_layar, 5.0, Color32::from_rgb(240, 120, 255));
-
-            if state_ui.alat_aktif == AlatViewport::Select {
-                if respon_vp.drag_started_by(egui::PointerButton::Primary) {
-                    if let Some(pos_ptr) = respon_vp.interact_pointer_pos() {
-                        if pos_ptr.distance(p_layar) < 10.0 {
-                            state_vp.pin_spline_sedang_diseret =
-                                Some((spline.id_layer_mesh.clone(), i));
-                        }
-                    }
-                }
-                if let Some((ref id_aktif, idx_aktif)) = state_vp.pin_spline_sedang_diseret {
-                    if id_aktif == &spline.id_layer_mesh && idx_aktif == i && respon_vp.dragged() {
-                        if let Some(pos_ptr) = respon_vp.interact_pointer_pos() {
-                            spline.daftar_pin[i].posisi_saat_ini =
-                                state_vp.layar_ke_dunia(pusat_vp, pos_ptr);
-                        }
-                    }
-                }
-            }
+            painter_kerja.circle_filled(
+                p_layar,
+                if sedang_diseret { 6.5 } else { 5.0 },
+                Color32::from_rgb(240, 120, 255),
+            );
         }
     }
 
@@ -427,17 +554,10 @@ pub fn gambar_viewport(
         painter_kerja.circle_stroke(p1, 4.0, Stroke::new(1.5, warna));
 
         // Drag ujung bone untuk memutar (FK) atau menggerakkan target (IK)
-        if state_ui.alat_aktif == AlatViewport::Select {
-            if respon_vp.drag_started_by(egui::PointerButton::Primary) {
-                if let Some(pos_ptr) = respon_vp.interact_pointer_pos() {
-                    if pos_ptr.distance(p1) < 12.0 {
-                        state_vp.bone_sedang_diseret = Some(id_bone.clone());
-                    }
-                }
-            }
+        if state_ui.alat_aktif == AlatViewport::Select && primary_down {
             if let Some(ref id_aktif) = state_vp.bone_sedang_diseret {
-                if id_aktif == &id_bone && respon_vp.dragged() {
-                    if let Some(pos_ptr) = respon_vp.interact_pointer_pos() {
+                if id_aktif == &id_bone {
+                    if let Some(pos_ptr) = pointer_pos {
                         let target_dunia = state_vp.layar_ke_dunia(pusat_vp, pos_ptr);
                         let bone = &mut proyek.daftar_bone[idx];
                         if bone.mode_kinematika == ModeKinematika::IK {
@@ -459,12 +579,6 @@ pub fn gambar_viewport(
                 }
             }
         }
-    }
-
-    if !respon_vp.dragged() {
-        state_vp.titik_warp_sedang_diseret = None;
-        state_vp.pin_spline_sedang_diseret = None;
-        state_vp.bone_sedang_diseret = None;
     }
 
     // Penggaris Piksel (Rulers) di sisi atas dan kiri Viewport
