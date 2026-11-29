@@ -2,7 +2,7 @@ use crate::model::{
     hitung_bobot_vertex, hitung_fk_rantai, hitung_ik_dua_tulang, ModeKinematika, NodeHierarki,
     ProyekAnimus, TipeNode,
 };
-use crate::preferensi::{KonfigurasiTema, PengaturanAplikasi};
+use crate::preferensi::{JenisTema, KonfigurasiTema, PengaturanAplikasi};
 use crate::ui::{AlatViewport, StateAntarmuka};
 use egui::{Color32, Pos2, Rect, Sense, Stroke, Vec2};
 use std::collections::HashMap;
@@ -51,6 +51,46 @@ impl StateViewport {
     }
 }
 
+/// Palet warna turunan tema untuk elemen Viewport yang digambar manual
+/// (tab dokumen, checkerboard transparansi, ruler, dan chip Rulers/Guides).
+struct PaletViewport {
+    tab: Color32,
+    teks_tab: Color32,
+    checker_terang: Color32,
+    checker_gelap: Color32,
+    garis_kanvas: Color32,
+    bg_ruler: Color32,
+    garis_ruler: Color32,
+    chip: Color32,
+}
+
+impl PaletViewport {
+    fn dari(tema: &KonfigurasiTema) -> Self {
+        match tema.jenis {
+            JenisTema::Light => Self {
+                tab: Color32::from_rgb(228, 230, 234),
+                teks_tab: Color32::from_rgb(48, 50, 55),
+                checker_terang: Color32::from_rgb(246, 247, 249),
+                checker_gelap: Color32::from_rgb(228, 230, 234),
+                garis_kanvas: Color32::from_rgb(150, 154, 160),
+                bg_ruler: Color32::from_rgb(226, 228, 232),
+                garis_ruler: Color32::from_rgb(110, 114, 121),
+                chip: Color32::from_rgba_unmultiplied(250, 251, 253, 235),
+            },
+            JenisTema::Dark => Self {
+                tab: Color32::from_gray(44),
+                teks_tab: Color32::from_gray(225),
+                checker_terang: Color32::from_gray(52),
+                checker_gelap: Color32::from_gray(42),
+                garis_kanvas: Color32::from_gray(110),
+                bg_ruler: Color32::from_gray(30),
+                garis_ruler: Color32::from_gray(130),
+                chip: Color32::from_rgba_unmultiplied(20, 20, 22, 205),
+            },
+        }
+    }
+}
+
 /// Menggambar seluruh Viewport bergaya Affinity v3 (Rulers, Checkerboard Canvas, Layers, Mesh, Bones, Deformers).
 pub fn gambar_viewport(
     ui: &mut egui::Ui,
@@ -74,6 +114,7 @@ pub fn gambar_viewport(
         area_penuh.max,
     );
 
+    let palet = PaletViewport::dari(tema);
     let painter = ui.painter_at(area_penuh);
     let warna_bg = Color32::from_rgb(
         tema.warna_latar_viewport[0],
@@ -83,7 +124,7 @@ pub fn gambar_viewport(
     painter.rect_filled(area_penuh, 0.0, warna_bg);
 
     // Tab Judul Dokumen + Zoom %
-    painter.rect_filled(rect_tab, 0.0, Color32::from_gray(44));
+    painter.rect_filled(rect_tab, 0.0, palet.tab);
     let persentase_zoom = (state_vp.zoom * 100.0).round() as i32;
     let judul_tab = format!("{} @ {}%", proyek.nama_dokumen, persentase_zoom);
     painter.text(
@@ -91,7 +132,7 @@ pub fn gambar_viewport(
         egui::Align2::LEFT_CENTER,
         judul_tab,
         egui::FontId::proportional(12.0),
-        Color32::from_gray(225),
+        palet.teks_tab,
     );
 
     // Interaksi Pan & Zoom pada area kerja
@@ -124,8 +165,13 @@ pub fn gambar_viewport(
     );
     let rect_kanvas = Rect::from_min_size(min_kanvas, Vec2::new(w_kanvas, h_kanvas));
 
-    gambar_checkerboard(&painter_kerja, rect_kanvas, 16.0 * state_vp.zoom.clamp(0.4, 2.0));
-    painter_kerja.rect_stroke(rect_kanvas, 0.0, Stroke::new(1.0, Color32::from_gray(110)));
+    gambar_checkerboard(
+        &painter_kerja,
+        rect_kanvas,
+        16.0 * state_vp.zoom.clamp(0.4, 2.0),
+        &palet,
+    );
+    painter_kerja.rect_stroke(rect_kanvas, 0.0, Stroke::new(1.0, palet.garis_kanvas));
 
     // Garis bantu sumbu tengah
     if tampilkan_sumbu_tengah {
@@ -584,21 +630,34 @@ pub fn gambar_viewport(
 
     // Penggaris Piksel (Rulers) di sisi atas dan kiri Viewport
     if tampilkan_rulers {
-        gambar_rulers(&painter, area_penuh, rect_kerja, tinggi_tab, ukuran_ruler, state_vp);
+        gambar_rulers(
+            &painter,
+            area_penuh,
+            rect_kerja,
+            tinggi_tab,
+            ukuran_ruler,
+            state_vp,
+            &palet,
+        );
     }
 
     // Toggle on/off Rulers & Guides langsung dari Viewport
-    gambar_toggle_guide(ctx, rect_kerja, pengaturan);
+    gambar_toggle_guide(ctx, rect_kerja, pengaturan, &palet);
 }
 
 /// Chip melayang di pojok kanan-atas Viewport untuk menyalakan/mematikan Rulers & Guides.
-fn gambar_toggle_guide(ctx: &egui::Context, rect_kerja: Rect, pengaturan: &mut PengaturanAplikasi) {
+fn gambar_toggle_guide(
+    ctx: &egui::Context,
+    rect_kerja: Rect,
+    pengaturan: &mut PengaturanAplikasi,
+    palet: &PaletViewport,
+) {
     egui::Area::new(egui::Id::new("toggle_guide_viewport"))
         .order(egui::Order::Foreground)
         .fixed_pos(Pos2::new(rect_kerja.max.x - 184.0, rect_kerja.min.y + 8.0))
         .show(ctx, |ui| {
             egui::Frame::none()
-                .fill(Color32::from_rgba_unmultiplied(20, 20, 22, 205))
+                .fill(palet.chip)
                 .rounding(6.0)
                 .inner_margin(egui::Margin::symmetric(8.0, 3.0))
                 .show(ui, |ui| {
@@ -660,7 +719,12 @@ fn kumpulkan_layer_render<'a>(node: &'a NodeHierarki, hasil: &mut Vec<&'a NodeHi
     }
 }
 
-fn gambar_checkerboard(painter: &egui::Painter, rect: Rect, ukuran_kotak: f32) {
+fn gambar_checkerboard(
+    painter: &egui::Painter,
+    rect: Rect,
+    ukuran_kotak: f32,
+    palet: &PaletViewport,
+) {
     let step = ukuran_kotak.max(8.0);
     let mut y = rect.min.y;
     let mut baris = 0usize;
@@ -669,9 +733,9 @@ fn gambar_checkerboard(painter: &egui::Painter, rect: Rect, ukuran_kotak: f32) {
         let mut kolom = 0usize;
         while x < rect.max.x {
             let warna = if (baris + kolom) % 2 == 0 {
-                Color32::from_gray(52)
+                palet.checker_terang
             } else {
-                Color32::from_gray(42)
+                palet.checker_gelap
             };
             let cell = Rect::from_min_max(
                 Pos2::new(x, y),
@@ -693,9 +757,10 @@ fn gambar_rulers(
     tinggi_tab: f32,
     ukuran_ruler: f32,
     state_vp: &StateViewport,
+    palet: &PaletViewport,
 ) {
-    let bg_ruler = Color32::from_gray(30);
-    let garis_ruler = Color32::from_gray(130);
+    let bg_ruler = palet.bg_ruler;
+    let garis_ruler = palet.garis_ruler;
     let ruler_atas = Rect::from_min_max(
         Pos2::new(area_penuh.min.x + ukuran_ruler, area_penuh.min.y + tinggi_tab),
         Pos2::new(area_penuh.max.x, area_penuh.min.y + tinggi_tab + ukuran_ruler),

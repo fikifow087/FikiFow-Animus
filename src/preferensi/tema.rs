@@ -90,7 +90,7 @@ pub struct PengaturanAplikasi {
 impl Default for PengaturanAplikasi {
     fn default() -> Self {
         Self {
-            tema_aktif: JenisTema::Dark,
+            tema_aktif: JenisTema::Light,
             tampilkan_rulers: true,
             tampilkan_sumbu_tengah: true,
             port_mcp: 7420,
