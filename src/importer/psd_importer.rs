@@ -262,17 +262,17 @@ pub fn parse_file_psd(
         node_grup.opasitas_persen = (grup.opacity() as f32 / 255.0) * 100.0;
         peta_grup.insert(gid, node_grup);
         induk_grup.insert(gid, grup.parent_id());
-        indeks_teratas_grup.insert(gid, 0);
+        indeks_teratas_grup.insert(gid, usize::MAX);
     }
 
     let mut indeks_node_peta: HashMap<String, usize> = HashMap::new();
     let mut daftar_root_character: Vec<NodeHierarki> = Vec::new();
 
-    // Iterasi dari atas ke bawah (psd.layers() disimpan dari bawah ke atas).
-    for (idx_iter, layer) in psd.layers().iter().rev().enumerate() {
-        let indeks_psd_asli = total_layer.saturating_sub(1 + idx_iter);
+    // Iterasi dari atas ke bawah: di crate `psd` 0.3.5, `psd.layers()` sudah berurutan dari atas ke bawah
+    // (indeks 0 = layer paling atas di Photoshop).
+    for (indeks_psd_asli, layer) in psd.layers().iter().enumerate() {
         if let Some(ref p) = progres {
-            *p.lock().unwrap() = (idx_iter + 1, total_layer);
+            *p.lock().unwrap() = (indeks_psd_asli + 1, total_layer);
         }
 
         let nama_asli = layer.name().to_string();
@@ -362,11 +362,11 @@ pub fn parse_file_psd(
         if let Some(gid) = layer.parent_id() {
             if let Some(grup_node) = peta_grup.get_mut(&gid) {
                 grup_node.daftar_anak.push(node);
-                // Perbarui indeks teratas untuk grup dan seluruh leluhurnya
+                // Perbarui indeks teratas (angka terkecil) untuk grup dan seluruh leluhurnya
                 let mut cur_gid = Some(gid);
                 while let Some(g) = cur_gid {
-                    let entry = indeks_teratas_grup.entry(g).or_insert(0);
-                    if indeks_psd_asli > *entry {
+                    let entry = indeks_teratas_grup.entry(g).or_insert(usize::MAX);
+                    if indeks_psd_asli < *entry {
                         *entry = indeks_psd_asli;
                     }
                     cur_gid = induk_grup.get(&g).copied().flatten();
@@ -397,7 +397,7 @@ pub fn parse_file_psd(
 
     for (_, gid) in daftar_gid_kedalaman {
         if let Some(grup_node) = peta_grup.remove(&gid) {
-            let idx_top = indeks_teratas_grup.get(&gid).copied().unwrap_or(0);
+            let idx_top = indeks_teratas_grup.get(&gid).copied().unwrap_or(usize::MAX);
             indeks_node_peta.insert(grup_node.id_unik.clone(), idx_top);
             if let Some(Some(parent_gid)) = induk_grup.get(&gid) {
                 if let Some(induk) = peta_grup.get_mut(parent_gid) {
@@ -409,15 +409,15 @@ pub fn parse_file_psd(
         }
     }
 
-    // Urutkan seluruh node di setiap level dari atas ke bawah berdasarkan indeks PSD asli (descending)
+    // Urutkan seluruh node di setiap level dari atas ke bawah berdasarkan indeks PSD asli (ascending: 0 = paling atas)
     fn urutkan_anak_atas_ke_bawah(
         daftar: &mut Vec<NodeHierarki>,
         indeks_peta: &HashMap<String, usize>,
     ) {
         daftar.sort_by(|a, b| {
-            let ia = indeks_peta.get(&a.id_unik).copied().unwrap_or(0);
-            let ib = indeks_peta.get(&b.id_unik).copied().unwrap_or(0);
-            ib.cmp(&ia)
+            let ia = indeks_peta.get(&a.id_unik).copied().unwrap_or(usize::MAX);
+            let ib = indeks_peta.get(&b.id_unik).copied().unwrap_or(usize::MAX);
+            ia.cmp(&ib)
         });
         for anak in daftar.iter_mut() {
             urutkan_anak_atas_ke_bawah(&mut anak.daftar_anak, indeks_peta);
