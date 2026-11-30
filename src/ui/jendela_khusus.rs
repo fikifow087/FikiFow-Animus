@@ -314,7 +314,8 @@ pub fn gambar_jendela_khusus(
         egui::Window::new("Console & Debugger (F1)")
             .open(&mut terbuka)
             .resizable(true)
-            .default_size([560.0, 260.0])
+            .default_size([720.0, 400.0])
+            .min_size([420.0, 180.0])
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(format!(
@@ -333,15 +334,27 @@ pub fn gambar_jendela_khusus(
                 });
                 ui.separator();
 
+                // Area log mengikuti tinggi jendela, jadi Console ikut membesar saat di-expand.
+                let sisa = ui.available_height();
+                let tinggi_log = if sisa.is_finite() && sisa > 80.0 {
+                    sisa - 44.0
+                } else {
+                    220.0
+                };
                 egui::ScrollArea::vertical()
-                    .max_height(170.0)
+                    .max_height(tinggi_log)
+                    .auto_shrink([false, false])
                     .stick_to_bottom(true)
                     .show(ui, |ui| {
+                        let tema_gelap = ui.visuals().dark_mode;
+                        let warna_teks = ui.visuals().text_color();
                         for log in &state_ui.daftar_log {
                             let warna = match log.tingkat.as_str() {
-                                "ERROR" => Color32::from_rgb(240, 85, 85),
-                                "WARN" => Color32::from_rgb(240, 190, 70),
-                                _ => Color32::from_gray(210),
+                                "ERROR" if tema_gelap => Color32::from_rgb(240, 85, 85),
+                                "ERROR" => Color32::from_rgb(180, 30, 30),
+                                "WARN" if tema_gelap => Color32::from_rgb(240, 190, 70),
+                                "WARN" => Color32::from_rgb(150, 95, 0),
+                                _ => warna_teks,
                             };
                             ui.colored_label(
                                 warna,

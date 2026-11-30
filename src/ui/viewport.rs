@@ -102,7 +102,6 @@ pub fn gambar_viewport(
     pengaturan: &mut PengaturanAplikasi,
 ) {
     let tampilkan_rulers = pengaturan.tampilkan_rulers;
-    let tampilkan_sumbu_tengah = pengaturan.tampilkan_sumbu_tengah;
     let area_penuh = ui.available_rect_before_wrap();
     let ukuran_ruler = if tampilkan_rulers { 20.0 } else { 0.0 };
 
@@ -150,6 +149,10 @@ pub fn gambar_viewport(
         }
     }
 
+    // Chip toggle digambar lebih dulu (setelah area drag) agar klik pada Rulers/Guides
+    // langsung berlaku di frame yang sama, bukan tertunda atau tertelan area drag viewport.
+    gambar_toggle_guide(ui, rect_kerja, pengaturan, &palet);
+
     let pusat_vp = rect_kerja.center();
     let painter_kerja = ui.painter_at(rect_kerja);
 
@@ -174,7 +177,7 @@ pub fn gambar_viewport(
     painter_kerja.rect_stroke(rect_kanvas, 0.0, Stroke::new(1.0, palet.garis_kanvas));
 
     // Garis bantu sumbu tengah
-    if tampilkan_sumbu_tengah {
+    if pengaturan.tampilkan_sumbu_tengah {
         let pusat_kanvas = state_vp.dunia_ke_layar(pusat_vp, [0.0, 0.0]);
         painter_kerja.line_segment(
             [
@@ -640,35 +643,35 @@ pub fn gambar_viewport(
             &palet,
         );
     }
-
-    // Toggle on/off Rulers & Guides langsung dari Viewport
-    gambar_toggle_guide(ctx, rect_kerja, pengaturan, &palet);
 }
 
 /// Chip melayang di pojok kanan-atas Viewport untuk menyalakan/mematikan Rulers & Guides.
 fn gambar_toggle_guide(
-    ctx: &egui::Context,
+    ui: &mut egui::Ui,
     rect_kerja: Rect,
     pengaturan: &mut PengaturanAplikasi,
     palet: &PaletViewport,
 ) {
-    egui::Area::new(egui::Id::new("toggle_guide_viewport"))
-        .order(egui::Order::Foreground)
-        .fixed_pos(Pos2::new(rect_kerja.max.x - 184.0, rect_kerja.min.y + 8.0))
-        .show(ctx, |ui| {
-            egui::Frame::none()
-                .fill(palet.chip)
-                .rounding(6.0)
-                .inner_margin(egui::Margin::symmetric(8.0, 3.0))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.checkbox(&mut pengaturan.tampilkan_rulers, "Rulers")
-                            .on_hover_text("Show / hide the pixel ruler along the top and left edges");
-                        ui.checkbox(&mut pengaturan.tampilkan_sumbu_tengah, "Guides")
-                            .on_hover_text("Show / hide the guideline lines on the canvas");
-                    });
+    // Digambar sebagai widget biasa di Ui viewport (bukan Area terpisah) supaya
+    // klik checkbox menang atas area drag viewport yang menutupi wilayah yang sama.
+    let rect_chip = Rect::from_min_size(
+        Pos2::new(rect_kerja.max.x - 194.0, rect_kerja.min.y + 8.0),
+        Vec2::new(186.0, 24.0),
+    );
+    ui.scope_builder(egui::UiBuilder::new().max_rect(rect_chip), |ui| {
+        egui::Frame::none()
+            .fill(palet.chip)
+            .rounding(6.0)
+            .inner_margin(egui::Margin::symmetric(8.0, 3.0))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut pengaturan.tampilkan_rulers, "Rulers")
+                        .on_hover_text("Show / hide the pixel ruler along the top and left edges");
+                    ui.checkbox(&mut pengaturan.tampilkan_sumbu_tengah, "Guides")
+                        .on_hover_text("Show / hide the guideline lines on the canvas");
                 });
-        });
+            });
+    });
 }
 
 fn state_ui_terpilih(proyek: &ProyekAnimus, id: &str) -> bool {
