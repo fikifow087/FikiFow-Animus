@@ -277,7 +277,16 @@ pub fn gambar_viewport(
                     Color32::from_rgba_unmultiplied(255, 255, 255, alpha)
                 };
 
-                if let Some(mesh) = mesh_opt {
+                let sedang_terdeformasi = spline_opt.is_some()
+                    || warp_opt.is_some()
+                    || mesh_opt.map_or(false, |m| {
+                        m.daftar_vertex.iter().any(|v| {
+                            (v.posisi_saat_ini[0] - v.posisi_awal[0]).abs() > 1e-3
+                                || (v.posisi_saat_ini[1] - v.posisi_awal[1]).abs() > 1e-3
+                        })
+                    });
+
+                if let (true, Some(mesh)) = (sedang_terdeformasi, mesh_opt) {
                     // Render tekstur mengikuti segitiga Mesh yang sudah terdeformasi Warp/Spline
                     let mut egui_mesh = egui::Mesh::with_texture(tekstur.id());
                     egui_mesh.vertices.reserve(mesh.daftar_vertex.len());
