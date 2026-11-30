@@ -76,7 +76,7 @@ mod tests {
         bangun_auto_mesh, hitung_ik_dua_tulang, validasi_nama_unik, KategoriRoot, NodeHierarki,
         ParameterAutoMesh, ProyekAnimus, TipeNode,
     };
-    use crate::preferensi::{ApiGrafis, PengaturanAplikasi};
+    use crate::preferensi::{ApiGrafis, PengaturanAplikasi, PenyaringTampilan};
 
     #[test]
     fn uji_tiga_folder_root_bawaan_dan_keunikan_id() {
@@ -207,6 +207,8 @@ mod tests {
         assert_eq!(lama.api_grafis, ApiGrafis::OpenGL);
         assert_eq!(lama.versi_api, "2.0");
         assert!(!lama.tampilkan_rulers);
+        // `settings.json` lama tanpa field `penyaring_tampilan` tetap membaca Nearest (bawaan).
+        assert_eq!(lama.penyaring_tampilan, PenyaringTampilan::Nearest);
 
         // Versi yang tidak sah untuk API terpilih dinormalisasi ke versi bawaan.
         let mut tidak_sah = lama.clone();

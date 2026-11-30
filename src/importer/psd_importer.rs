@@ -10,6 +10,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 /// Batas maksimum dimensi tekstur per layer agar RAM & VRAM tetap ringan di Intel HD 3000/4000.
+/// Layer yang lebih besar di-downscale dengan nearest neighbour (tanpa filter) saat impor.
 const BATAS_MAKS_TEKSTUR_PX: u32 = 1024;
 
 /// Opsi dialog impor file `.psd` sesuai Section 3.2 PRD.
@@ -134,7 +135,10 @@ fn pastikan_nama_unik(
 
 /// Memotong buffer RGBA kanvas penuh ke bounding box paling ketat dari piksel non-transparan (`alpha > 0`),
 /// dan melakukan downscale ringan jika melebihi `BATAS_MAKS_TEKSTUR_PX` agar RAM & VRAM tetap hemat.
-/// Mengembalikan `(x_min, y_min, lebar_asli_trim, tinggi_asli_trim, lebar_tex, tinggi_tex, piksel_tex)`.
+/// Downscale memakai nearest neighbour (piksel di titik tengah tiap blok) tanpa filter/rata-rata:
+/// data sumber disalin apa adanya sehingga tidak ada antialiasing buatan di tahap impor.
+/// Mengembalikan `(x_min, y_min, lebar_asli_trim, tinggi_asli_trim, lebar_tex, tinggi_tex, piksel_tex)`,
+/// dengan `piksel_tex` tetap berformat RGBA straight-alpha.
 fn potong_trim_dan_skala_rgba(
     rgba_penuh: &[u8],
     lebar_kanvas: u32,
@@ -181,21 +185,30 @@ fn potong_trim_dan_skala_rgba(
     let sisi_maks = lebar_trim.max(tinggi_trim);
     let langkah = ((sisi_maks + BATAS_MAKS_TEKSTUR_PX - 1) / BATAS_MAKS_TEKSTUR_PX).max(1);
 
-    let lebar_tex = (lebar_trim / langkah).max(1);
-    let tinggi_tex = (tinggi_trim / langkah).max(1);
+    // `ceil` agar seluruh area trim tercakup (tidak ada piksel tepi yang hilang).
+    let lebar_tex = ((lebar_trim + langkah - 1) / langkah).max(1);
+    let tinggi_tex = ((tinggi_trim + langkah - 1) / langkah).max(1);
     let mut hasil = vec![0u8; (lebar_tex * tinggi_tex * 4) as usize];
 
+    // Nearest neighbour: setiap texel mengambil satu piksel di titik tengah blok `langkah x langkah`
+    // dan menyalin RGBA apa adanya (tanpa rata-rata/premultiply), sehingga impor tidak menambah
+    // antialiasing buatan. Titik tengah dipakai agar blok terakhir yang tidak penuh tetap terwakili.
     for ty in 0..tinggi_tex {
-        let sy = (min_y + ty * langkah) as usize;
-        let baris_sumber = sy * stride_sumber;
+        let sy0 = min_y + ty * langkah;
+        let sy1 = (sy0 + langkah).min(min_y + tinggi_trim);
+        let sy = (sy0 + (sy1 - sy0) / 2).min(sy1 - 1);
+        let baris_sumber = (sy as usize) * stride_sumber;
         let baris_tujuan = (ty * lebar_tex * 4) as usize;
         for tx in 0..lebar_tex {
-            let sx = (min_x + tx * langkah) as usize;
-            let idx_s = baris_sumber + sx * 4;
+            let sx0 = min_x + tx * langkah;
+            let sx1 = (sx0 + langkah).min(min_x + lebar_trim);
+            let sx = (sx0 + (sx1 - sx0) / 2).min(sx1 - 1);
+            let idx_s = baris_sumber + (sx as usize) * 4;
             let idx_t = baris_tujuan + (tx * 4) as usize;
-            if idx_s + 4 <= rgba_penuh.len() {
-                hasil[idx_t..idx_t + 4].copy_from_slice(&rgba_penuh[idx_s..idx_s + 4]);
+            if idx_s + 4 > rgba_penuh.len() {
+                continue;
             }
+            hasil[idx_t..idx_t + 4].copy_from_slice(&rgba_penuh[idx_s..idx_s + 4]);
         }
     }
 
@@ -473,4 +486,46 @@ pub fn impor_file_psd(
     let id_ada = proyek.kumpulkan_semua_id();
     let hasil = parse_file_psd(jalur, opsi, &id_ada, None)?;
     Ok(terapkan_hasil_impor_psd(proyek, hasil))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::potong_trim_dan_skala_rgba;
+
+    #[test]
+    fn uji_downscale_nearest_memakai_piksel_tengah_blok() {
+        // Kanvas 2048x1 dan BATAS_MAKS_TEKSTUR_PX = 1024 → langkah = 2.
+        let lebar_kanvas = 2048u32;
+        let mut buf = vec![0u8; (lebar_kanvas * 4) as usize];
+        for x in 0..lebar_kanvas as usize {
+            let i = x * 4;
+            buf[i..i + 4].copy_from_slice(&[200, 100, 50, 255]);
+        }
+        // Garis putih 1 px di x = 3, seperti garis tipis di dalam layer PSD.
+        let i = 3 * 4;
+        buf[i..i + 4].copy_from_slice(&[255, 255, 255, 255]);
+
+        let (tx, ty, tw, th, lebar_tex, tinggi_tex, piksel) =
+            potong_trim_dan_skala_rgba(&buf, lebar_kanvas, 0, 0, lebar_kanvas, 1)
+                .expect("buffer harus lolos trim");
+
+        assert_eq!((tx, ty, tw, th), (0, 0, 2048, 1));
+        assert_eq!(
+            (lebar_tex, tinggi_tex),
+            (1024, 1),
+            "ukuran tekstur = ceil(trim / langkah)"
+        );
+
+        let texel = |x: usize| {
+            let o = x * 4;
+            [piksel[o], piksel[o + 1], piksel[o + 2], piksel[o + 3]]
+        };
+
+        // Blok tx = 1 mencakup x = 2..3 → titik tengahnya x = 3, jadi piksel putih disalin apa
+        // adanya (nearest neighbour, tanpa rata-rata) sesuai data sumber PSD yang sudah bersih.
+        assert_eq!(texel(1), [255, 255, 255, 255]);
+        // Texel lain menyalin piksel tengah bloknya, bukan hasil rata-rata.
+        assert_eq!(texel(0), [200, 100, 50, 255]);
+        assert_eq!(texel(500), [200, 100, 50, 255]);
+    }
 }

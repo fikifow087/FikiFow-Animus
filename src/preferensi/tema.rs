@@ -1,4 +1,4 @@
-use crate::preferensi::ApiGrafis;
+use crate::preferensi::{ApiGrafis, PenyaringTampilan};
 use egui::{Color32, Visuals};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -89,6 +89,8 @@ pub struct PengaturanAplikasi {
     pub tema_aktif: JenisTema,
     pub tampilkan_rulers: bool,
     pub tampilkan_sumbu_tengah: bool,
+    /// Filter sampling tekstur layer di Viewport (`View > Smoothing`).
+    pub penyaring_tampilan: PenyaringTampilan,
     pub port_mcp: u16,
     /// Graphics API aktif; diterapkan saat aplikasi dibuka kembali.
     pub api_grafis: ApiGrafis,
@@ -102,6 +104,7 @@ impl Default for PengaturanAplikasi {
             tema_aktif: JenisTema::Light,
             tampilkan_rulers: true,
             tampilkan_sumbu_tengah: true,
+            penyaring_tampilan: PenyaringTampilan::Nearest,
             port_mcp: 7420,
             api_grafis: ApiGrafis::OpenGL,
             versi_api: ApiGrafis::OpenGL.versi_bawaan().to_string(),

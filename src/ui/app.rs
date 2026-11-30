@@ -2,6 +2,7 @@ use crate::mcp::mulai_listener_mcp_tcp;
 use crate::model::{ModeKerja, ProyekAnimus};
 use crate::preferensi::{
     inisialisasi_folder_preferensi, JenisTema, KonfigurasiTema, PengaturanAplikasi,
+    PenyaringTampilan,
 };
 use crate::ui::dopesheet_panel::gambar_panel_dopesheet;
 use crate::ui::hierarki_panel::gambar_panel_hierarki;
@@ -188,6 +189,17 @@ impl eframe::App for AplikasiAnimus {
                             &mut self.pengaturan.tampilkan_sumbu_tengah,
                             "Show Center Guides",
                         );
+                        ui.separator();
+                        ui.label("Smoothing:");
+                        for opsi in PenyaringTampilan::SEMUA {
+                            if ui
+                                .radio(self.pengaturan.penyaring_tampilan == opsi, opsi.label())
+                                .clicked()
+                            {
+                                self.pengaturan.penyaring_tampilan = opsi;
+                                ui.close_menu();
+                            }
+                        }
                         ui.separator();
                         ui.label("Theme (Preferences/Themes):");
                         if ui

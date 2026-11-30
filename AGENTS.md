@@ -43,7 +43,7 @@ cargo +stable-x86_64-pc-windows-gnu build --release
   - `tulang.rs` — `DataBone`, solver FK rantai & IK 2-tulang (`hitung_fk_rantai`, `hitung_ik_dua_tulang`).
   - `deformer.rs` — `DataWarpDeformer` (2D Grid Cage FFD bilinear) & `DataSplineDeformer`.
   - `animasi.rs` — Dopesheet, keyframe, timeline playback.
-- `src/importer/psd_importer.rs` — Parser `.psd` async (background thread) dengan auto-trim, downscale `> 1024 px`, Ignore List (Adjustment/FX/Filter), dan `terapkan_hasil_impor_psd()`.
+- `src/importer/psd_importer.rs` — Parser `.psd` async (background thread) dengan auto-trim, downscale nearest neighbour `> 1024 px` (tanpa filter), Ignore List (Adjustment/FX/Filter), dan `terapkan_hasil_impor_psd()`.
 - `src/ui/`
   - `mod.rs` — `StateAntarmuka` (alat aktif, state dialog, `perlu_reset_cache_tekstur`, log konsol F1).
   - `app.rs` — Layout utama bergaya Affinity v3 (Toolbar, Hierarchy kiri, Viewport tengah, Inspector kanan, Dopesheet bawah).
@@ -63,7 +63,9 @@ Jangan sampai regresi pada poin-poin berikut:
    - `layer.visible()`, `grup.visible()`, dan `layer.is_clipping_mask()` mengembalikan nilai **terbalik** — wajib dinegasikan (`!layer.visible()`, `!grup.visible()`, `!layer.is_clipping_mask()`).
    - `psd.layers()` sudah berurutan **atas-ke-bawah** (indeks `0` = layer paling atas di Photoshop). Jangan di-`.rev()`, gunakan indeks ascending (`ia.cmp(&ib)`) dan `min` untuk `indeks_teratas_grup`.
 2. **Hemat RAM & Viewport Smooth (`src/ui/viewport.rs` & `psd_importer.rs`)**:
-   - `DataGambarLayer.piksel_rgba` bertipe `Option<Vec<u8>>`; `unggah_tekstur_dan_bebaskan_ram()` membebaskan buffer CPU setelah tekstur masuk ke `tekstur_cache` GPU.
+   - `DataGambarLayer.piksel_rgba` bertipe `Option<Vec<u8>>` dan **ditahan di RAM** setelah upload (tidak lagi di-`take()`): `unggah_tekstur_layer()` memakainya untuk membangun ulang tekstur saat filter Viewport berubah.
+   - Filter sampling tekstur diatur `PenyaringTampilan` (`View > Smoothing`): `Off (Nearest)` = default (tanpa antialiasing), `Bilinear` = `Linear` + mipmap. Filter melekat pada tekstur egui, jadi `StateViewport.penyaring_terpasang` memicu `tekstur_cache.clear()` + upload ulang saat nilainya berubah.
+   - Importer PSD memakai nearest neighbour (piksel titik tengah blok) saat downscale — jangan diganti box filter/bilinear, keputusan artist agar data sumber tidak dihaluskan.
    - `StateViewport.semua_tekstur_siap` bertindak sebagai *dirty flag* agar traversal node tidak dijalankan setiap frame saat pan/drag. Flag ini di-reset via `StateAntarmuka.perlu_reset_cache_tekstur = true` setelah impor PSD baru selesai.
 3. **Warp / Spline Textured Deformation (`src/ui/viewport.rs`)**:
    - Layer yang memiliki Mesh (`peta_mesh`) atau terikat ke Warp/Spline Deformer **harus** dirender sebagai `egui::Mesh` bertekstur (`painter_kerja.add(egui::Shape::mesh(...))`), bukan `painter_kerja.image(...)`, agar gambar ikut melengkung bersama wireframe.

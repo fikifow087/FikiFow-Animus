@@ -10,7 +10,7 @@
 |---|---|---|
 | **Operating System** | Windows 10 (64-bit) / Windows 7 SP1 (64-bit) | Windows 10 / 11 (64-bit) |
 | **Processor (CPU)** | Dual-Core x86_64 (Intel Core i3 Gen 2 / AMD setara) | Quad-Core x86_64 (Intel Core i5 Gen 4+ / Ryzen) |
-| **Memory (RAM)** | **512 MB** bebas (saat idle ~50–60 MB dengan PSD karakter 36 MB) | **2 GB+** bebas (untuk PSD multi-karakter / kanvas besar) |
+| **Memory (RAM)** | **512 MB** bebas (saat idle ~110 MB dengan PSD karakter 36 MB) | **2 GB+** bebas (untuk PSD multi-karakter / kanvas besar) |
 | **Graphics (GPU)** | **Intel HD Graphics 3000 / 4000** atau GPU dengan dukungan **OpenGL 2.1 / 3.0+** | GPU dengan dukungan **OpenGL 3.3 / 4.0+** |
 | **Display** | 1280 × 720 px | 1920 × 1080 px |
 | **Storage (Disk)** | **~15 MB** untuk binary release (`fikifow_animus.exe`) + ruang file proyek/PSD | **100 MB+** SSD |
@@ -19,8 +19,8 @@
 ### Catatan Arsitektur GPU & Memori
 - **Backend Grafis**: Menggunakan OpenGL (`glow` via `eframe` 0.29), **bukan** Vulkan atau DirectX 12, sehingga kompatibel dengan driver Intel HD lawas.
 - **Manajemen Memori PSD**:
-  - Setiap layer PSD di-*auto-trim* ke *bounding box* piksel non-transparan dan otomatis di-*downscale* jika melebihi `1024 px` (`BATAS_MAKS_TEKSTUR_PX`).
-  - Setelah tekstur diunggah ke VRAM GPU, buffer piksel CPU (`piksel_rgba`) langsung dibebaskan sehingga penggunaan RAM tetap rendah (~54–60 MB pada file PSD 36 MB).
+  - Setiap layer PSD di-*auto-trim* ke *bounding box* piksel non-transparan dan otomatis di-*downscale* dengan **nearest neighbour** (tanpa filter) jika melebihi `1024 px` (`BATAS_MAKS_TEKSTUR_PX`).
+  - Buffer piksel CPU (`piksel_rgba`) ditahan setelah upload ke VRAM agar tekstur bisa dibangun ulang saat filter Viewport diganti (`View > Smoothing`: `Off (Nearest)` default, `Bilinear`). Konsekuensinya RAM sesi lebih besar dari sebelumnya (~110 MB pada file PSD 36 MB).
   - *Dirty flag* pada Viewport mencegah traversal ulang tree node setiap frame saat tidak ada tekstur baru.
 
 ### Port & File Output Lokal

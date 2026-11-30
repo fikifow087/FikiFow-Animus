@@ -2,7 +2,7 @@ use crate::model::{
     hitung_bobot_vertex, hitung_fk_rantai, hitung_ik_dua_tulang, ModeKinematika, NodeHierarki,
     ProyekAnimus, TipeNode,
 };
-use crate::preferensi::{JenisTema, KonfigurasiTema, PengaturanAplikasi};
+use crate::preferensi::{JenisTema, KonfigurasiTema, PengaturanAplikasi, PenyaringTampilan};
 use crate::ui::{AlatViewport, StateAntarmuka};
 use egui::{Color32, Pos2, Rect, Sense, Stroke, Vec2};
 use std::collections::HashMap;
@@ -19,6 +19,9 @@ pub struct StateViewport {
     /// Dirty flag: false saat ada layer yang belum ter-upload ke GPU.
     /// Setelah semua siap, kita skip traversal setiap frame → viewport tidak lag.
     pub semua_tekstur_siap: bool,
+    /// Filter sampling terakhir yang dipakai saat upload tekstur. Bila berbeda dengan
+    /// `View > Smoothing`, cache dibuang dan semua tekstur di-upload ulang.
+    pub penyaring_terpasang: Option<PenyaringTampilan>,
     /// Warna solid latar belakang kanvas (di atas checkerboard) & opasitasnya (0.0..=1.0).
     pub warna_kanvas_solid: Color32,
     pub opasitas_kanvas_solid: f32,
@@ -34,6 +37,7 @@ impl Default for StateViewport {
             pin_spline_sedang_diseret: None,
             bone_sedang_diseret: None,
             semua_tekstur_siap: false,
+            penyaring_terpasang: None,
             warna_kanvas_solid: Color32::from_rgb(220, 220, 220),
             opasitas_kanvas_solid: 0.0,
         }
@@ -197,6 +201,14 @@ pub fn gambar_viewport(
     }
     painter_kerja.rect_stroke(rect_kanvas, 0.0, Stroke::new(1.0, palet.garis_kanvas));
 
+    // Filter sampling melekat pada tekstur di egui, jadi saat `View > Smoothing` berubah
+    // cache dibuang lebih dulu lalu semuanya di-upload ulang dengan TextureOptions baru.
+    if state_vp.penyaring_terpasang != Some(pengaturan.penyaring_tampilan) {
+        state_vp.tekstur_cache.clear();
+        state_vp.semua_tekstur_siap = false;
+        state_vp.penyaring_terpasang = Some(pengaturan.penyaring_tampilan);
+    }
+
     // Upload tekstur yang belum ada di GPU. Gunakan dirty flag: kalau sudah semua siap, skip traversal.
     if state_ui.perlu_reset_cache_tekstur {
         // PSD baru diimpor: bersihkan cache lama dan reset dirty flag
@@ -206,7 +218,12 @@ pub fn gambar_viewport(
     }
     if !state_vp.semua_tekstur_siap {
         let sebelum = state_vp.tekstur_cache.len();
-        unggah_tekstur_dan_bebaskan_ram(&mut proyek.folder_character, ctx, state_vp);
+        unggah_tekstur_layer(
+            &mut proyek.folder_character,
+            ctx,
+            state_vp,
+            pengaturan.penyaring_tampilan.opsi_tekstur(),
+        );
         let sesudah = state_vp.tekstur_cache.len();
         if sesudah > sebelum {
             // Masih ada upload baru → repaint sekali lagi untuk batch berikutnya
@@ -736,8 +753,8 @@ fn gambar_toggle_guide(
     // Digambar sebagai widget biasa di Ui viewport (bukan Area terpisah) supaya
     // klik checkbox menang atas area drag viewport yang menutupi wilayah yang sama.
     let rect_chip = Rect::from_min_size(
-        Pos2::new(rect_kerja.max.x - 194.0, rect_kerja.min.y + 8.0),
-        Vec2::new(186.0, 24.0),
+        Pos2::new(rect_kerja.max.x - 338.0, rect_kerja.min.y + 8.0),
+        Vec2::new(330.0, 26.0),
     );
     ui.scope_builder(egui::UiBuilder::new().max_rect(rect_chip), |ui| {
         egui::Frame::none()
@@ -750,6 +767,23 @@ fn gambar_toggle_guide(
                         .on_hover_text("Show / hide the pixel ruler along the top and left edges");
                     ui.checkbox(&mut pengaturan.tampilkan_sumbu_tengah, "Guides")
                         .on_hover_text("Show / hide the guideline lines on the canvas");
+                    ui.label("Smoothing");
+                    egui::ComboBox::from_id_source("combo_smoothing_viewport")
+                        .selected_text(pengaturan.penyaring_tampilan.label())
+                        .width(112.0)
+                        .show_ui(ui, |ui| {
+                            for opsi in PenyaringTampilan::SEMUA {
+                                if ui
+                                    .selectable_label(
+                                        pengaturan.penyaring_tampilan == opsi,
+                                        opsi.label(),
+                                    )
+                                    .clicked()
+                                {
+                                    pengaturan.penyaring_tampilan = opsi;
+                                }
+                            }
+                        });
                 });
             });
     });
@@ -759,31 +793,31 @@ fn state_ui_terpilih(proyek: &ProyekAnimus, id: &str) -> bool {
     proyek.id_terpilih.as_deref() == Some(id)
 }
 
-fn unggah_tekstur_dan_bebaskan_ram(
+fn unggah_tekstur_layer(
     node: &mut NodeHierarki,
     ctx: &egui::Context,
     state_vp: &mut StateViewport,
+    opsi_tekstur: egui::TextureOptions,
 ) {
     if node.tipe == TipeNode::RasterLayer && node.terlihat {
-        if let Some(ref mut gambar) = node.data_gambar {
+        if let Some(ref gambar) = node.data_gambar {
             if !state_vp.tekstur_cache.contains_key(&node.id_unik) {
-                if let Some(piksel) = gambar.piksel_rgba.take() {
+                // Piksel sengaja dipinjam (tidak di-`take()`) agar tekstur bisa dibangun ulang
+                // ketika filter sampling diganti lewat `View > Smoothing`.
+                if let Some(ref piksel) = gambar.piksel_rgba {
                     let color_image = egui::ColorImage::from_rgba_unmultiplied(
                         [gambar.lebar as usize, gambar.tinggi as usize],
-                        &piksel,
+                        piksel,
                     );
-                    let handle =
-                        ctx.load_texture(&node.id_unik, color_image, egui::TextureOptions::LINEAR);
+                    let handle = ctx.load_texture(&node.id_unik, color_image, opsi_tekstur);
                     state_vp.tekstur_cache.insert(node.id_unik.clone(), handle);
                 }
-            } else {
-                gambar.piksel_rgba = None;
             }
         }
     }
     if node.terlihat {
         for anak in &mut node.daftar_anak {
-            unggah_tekstur_dan_bebaskan_ram(anak, ctx, state_vp);
+            unggah_tekstur_layer(anak, ctx, state_vp, opsi_tekstur);
         }
     }
 }

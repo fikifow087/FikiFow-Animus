@@ -1,5 +1,53 @@
 use serde::{Deserialize, Serialize};
 
+/// Filter sampling tekstur layer saat digambar di Viewport (`View > Smoothing`).
+/// Default `Nearest` karena Animus menggambar piksel apa adanya (tanpa antialiasing).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PenyaringTampilan {
+    /// Tanpa antialiasing: setiap texel digambar sebagai blok tajam (nearest neighbour).
+    Nearest,
+    /// Resample bilinear saat digambar (ditambah mipmap untuk zoom-out).
+    Bilinear,
+}
+
+impl Default for PenyaringTampilan {
+    fn default() -> Self {
+        Self::Nearest
+    }
+}
+
+impl PenyaringTampilan {
+    /// Urutan pilihan pada dropdown `Smoothing`.
+    pub const SEMUA: [PenyaringTampilan; 2] = [PenyaringTampilan::Nearest, PenyaringTampilan::Bilinear];
+
+    /// Label English untuk menu & chip Viewport.
+    pub fn label(&self) -> &'static str {
+        match self {
+            PenyaringTampilan::Nearest => "Off (Nearest)",
+            PenyaringTampilan::Bilinear => "Bilinear",
+        }
+    }
+
+    /// Opsi sampling yang dipakai saat tekstur layer di-upload ke GPU.
+    /// Filter melekat pada tekstur di egui, jadi perubahan opsi mengharuskan upload ulang.
+    pub fn opsi_tekstur(&self) -> egui::TextureOptions {
+        match self {
+            PenyaringTampilan::Nearest => egui::TextureOptions {
+                magnification: egui::TextureFilter::Nearest,
+                minification: egui::TextureFilter::Nearest,
+                wrap_mode: egui::TextureWrapMode::ClampToEdge,
+                mipmap_mode: None,
+            },
+            PenyaringTampilan::Bilinear => egui::TextureOptions {
+                magnification: egui::TextureFilter::Linear,
+                minification: egui::TextureFilter::Linear,
+                wrap_mode: egui::TextureWrapMode::ClampToEdge,
+                mipmap_mode: Some(egui::TextureFilter::Linear),
+            },
+        }
+    }
+}
+
 /// Pilihan Graphics API yang dapat dipilih user di Preferences (Section 1 PRD).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ApiGrafis {
@@ -63,6 +111,26 @@ impl ApiGrafis {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn uji_penyaring_tampilan_bawaan_nearest_dan_opsi_tekstur() {
+        assert_eq!(PenyaringTampilan::default(), PenyaringTampilan::Nearest);
+        assert_eq!(PenyaringTampilan::SEMUA.len(), 2);
+        assert_eq!(PenyaringTampilan::Nearest.label(), "Off (Nearest)");
+        assert_eq!(PenyaringTampilan::Bilinear.label(), "Bilinear");
+
+        // Nearest: tanpa antialiasing dan tanpa mipmap → texel tajam di semua zoom.
+        let nearest = PenyaringTampilan::Nearest.opsi_tekstur();
+        assert_eq!(nearest.magnification, egui::TextureFilter::Nearest);
+        assert_eq!(nearest.minification, egui::TextureFilter::Nearest);
+        assert_eq!(nearest.mipmap_mode, None);
+
+        // Bilinear: sampel linear + mipmap linear agar zoom-out tetap halus.
+        let bilinear = PenyaringTampilan::Bilinear.opsi_tekstur();
+        assert_eq!(bilinear.magnification, egui::TextureFilter::Linear);
+        assert_eq!(bilinear.minification, egui::TextureFilter::Linear);
+        assert_eq!(bilinear.mipmap_mode, Some(egui::TextureFilter::Linear));
+    }
 
     #[test]
     fn uji_opsi_versi_per_api() {

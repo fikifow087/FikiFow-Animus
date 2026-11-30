@@ -111,12 +111,12 @@ impl MaskAlfa {
     }
 }
 
-/// Data gambar raster (piksel_rgba dibebaskan dari RAM CPU setelah diunggah ke tekstur GPU).
+/// Data gambar raster (piksel_rgba ditahan di RAM agar tekstur bisa di-upload ulang saat filter Viewport berubah).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DataGambarLayer {
     pub lebar: u32,
     pub tinggi: u32,
-    /// Piksel RGBA8 (opsional agar bisa dibebaskan setelah upload ke GPU)
+    /// Piksel RGBA8 (opsional; ditahan agar `View > Smoothing` bisa membangun ulang tekstur)
     pub piksel_rgba: Option<Vec<u8>>,
     /// Mask alpha kecil (<=128x128) yang tetap disimpan di RAM untuk Auto Mesh contour tracing.
     #[serde(default)]
