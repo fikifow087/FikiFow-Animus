@@ -139,7 +139,8 @@ pub fn gambar_viewport(
         palet.teks_tab,
     );
 
-    // Interaksi Pan & Zoom pada area kerja
+    // Interaksi Pan & Zoom pada area kerja (zoom tepat ke posisi kursor mouse)
+    let pusat_vp = rect_kerja.center();
     let respon_vp = ui.allocate_rect(rect_kerja, Sense::click_and_drag());
     if respon_vp.dragged_by(egui::PointerButton::Middle)
         || respon_vp.dragged_by(egui::PointerButton::Secondary)
@@ -150,11 +151,20 @@ pub fn gambar_viewport(
         let scroll = ctx.input(|i| i.raw_scroll_delta.y);
         if scroll.abs() > 0.1 {
             let faktor = if scroll > 0.0 { 1.1 } else { 0.9 };
-            state_vp.zoom = (state_vp.zoom * faktor).clamp(0.05, 8.0);
+            let zoom_baru = (state_vp.zoom * faktor).clamp(0.05, 8.0);
+            if let Some(pos_kursor) = respon_vp.hover_pos() {
+                let dunia_kursor = state_vp.layar_ke_dunia(pusat_vp, pos_kursor);
+                state_vp.zoom = zoom_baru;
+                state_vp.pan = Vec2::new(
+                    pos_kursor.x - pusat_vp.x - dunia_kursor[0] * zoom_baru,
+                    pos_kursor.y - pusat_vp.y - dunia_kursor[1] * zoom_baru,
+                );
+            } else {
+                state_vp.zoom = zoom_baru;
+            }
         }
     }
 
-    let pusat_vp = rect_kerja.center();
     let painter_kerja = ui.painter_at(rect_kerja);
 
     // Gambar Canvas Artboard + Checkerboard transparan
@@ -186,25 +196,6 @@ pub fn gambar_viewport(
         painter_kerja.rect_filled(rect_kanvas, 0.0, warna_solid);
     }
     painter_kerja.rect_stroke(rect_kanvas, 0.0, Stroke::new(1.0, palet.garis_kanvas));
-
-    // Garis bantu sumbu tengah
-    if pengaturan.tampilkan_sumbu_tengah {
-        let pusat_kanvas = state_vp.dunia_ke_layar(pusat_vp, [0.0, 0.0]);
-        painter_kerja.line_segment(
-            [
-                Pos2::new(pusat_kanvas.x, rect_kanvas.min.y),
-                Pos2::new(pusat_kanvas.x, rect_kanvas.max.y),
-            ],
-            Stroke::new(1.0, Color32::from_rgba_unmultiplied(100, 180, 255, 85)),
-        );
-        painter_kerja.line_segment(
-            [
-                Pos2::new(rect_kanvas.min.x, pusat_kanvas.y),
-                Pos2::new(rect_kanvas.max.x, pusat_kanvas.y),
-            ],
-            Stroke::new(1.0, Color32::from_rgba_unmultiplied(100, 180, 255, 85)),
-        );
-    }
 
     // Upload tekstur yang belum ada di GPU. Gunakan dirty flag: kalau sudah semua siap, skip traversal.
     if state_ui.perlu_reset_cache_tekstur {
@@ -271,10 +262,24 @@ pub fn gambar_viewport(
         if let Some(ref gambar) = node.data_gambar {
             if let Some(tekstur) = state_vp.tekstur_cache.get(&node.id_unik) {
                 let alpha = ((node.opasitas_persen / 100.0).clamp(0.0, 1.0) * 255.0) as u8;
+                // tint_straight: dipakai oleh painter.image() — straight-alpha, tidak ada white halo.
                 let tint = if memiliki_mask_aktif {
                     Color32::from_rgba_unmultiplied(235, 250, 255, alpha)
                 } else {
                     Color32::from_rgba_unmultiplied(255, 255, 255, alpha)
+                };
+                // tint_premul: dipakai oleh egui::Mesh vertex color.
+                // egui GPU shader mengharapkan premultiplied alpha pada vertex color,
+                // sehingga R/G/B harus dikalikan alpha/255 agar tidak ada white halo di tepi.
+                let tint_premul = {
+                    let (r, g, b) = if memiliki_mask_aktif { (235u8, 250u8, 255u8) } else { (255u8, 255u8, 255u8) };
+                    let a = alpha as u32;
+                    Color32::from_rgba_premultiplied(
+                        ((r as u32 * a) / 255) as u8,
+                        ((g as u32 * a) / 255) as u8,
+                        ((b as u32 * a) / 255) as u8,
+                        alpha,
+                    )
                 };
 
                 let sedang_terdeformasi = spline_opt.is_some()
@@ -287,14 +292,15 @@ pub fn gambar_viewport(
                     });
 
                 if let (true, Some(mesh)) = (sedang_terdeformasi, mesh_opt) {
-                    // Render tekstur mengikuti segitiga Mesh yang sudah terdeformasi Warp/Spline
+                    // Render tekstur mengikuti segitiga Mesh yang sudah terdeformasi Warp/Spline.
+                    // Vertex color harus premultiplied alpha agar shader egui tidak menghasilkan white halo.
                     let mut egui_mesh = egui::Mesh::with_texture(tekstur.id());
                     egui_mesh.vertices.reserve(mesh.daftar_vertex.len());
                     for v in &mesh.daftar_vertex {
                         egui_mesh.vertices.push(egui::epaint::Vertex {
                             pos: hitung_posisi_vertex(v.posisi_saat_ini),
                             uv: Pos2::new(v.uv[0], v.uv[1]),
-                            color: tint,
+                            color: tint_premul,
                         });
                     }
                     for tri in &mesh.daftar_segitiga {
@@ -325,7 +331,7 @@ pub fn gambar_viewport(
                             egui_mesh.vertices.push(egui::epaint::Vertex {
                                 pos: hitung_posisi_vertex([lx, ly]),
                                 uv: Pos2::new(fx, fy),
-                                color: tint,
+                                color: tint_premul,
                             });
                         }
                     }
@@ -342,6 +348,8 @@ pub fn gambar_viewport(
                     }
                     painter_kerja.add(egui::Shape::mesh(egui_mesh));
                 } else {
+                    // Flat (tidak terdeformasi): gunakan painter.image() agar alpha blending straight-alpha
+                    // benar dan tidak ada white halo di tepi semi-transparan.
                     let pos_pusat = state_vp.dunia_ke_layar(pusat_vp, node.transformasi.posisi);
                     let zoom_saat_ini = state_vp.zoom;
                     let ukuran = Vec2::new(
@@ -395,6 +403,25 @@ pub fn gambar_viewport(
                 }
             }
         }
+    }
+
+    // Garis bantu sumbu tengah digambar di atas seluruh layer PSD agar tidak tertutup
+    if pengaturan.tampilkan_sumbu_tengah {
+        let pusat_kanvas = state_vp.dunia_ke_layar(pusat_vp, [0.0, 0.0]);
+        painter_kerja.line_segment(
+            [
+                Pos2::new(pusat_kanvas.x, rect_kanvas.min.y),
+                Pos2::new(pusat_kanvas.x, rect_kanvas.max.y),
+            ],
+            Stroke::new(1.0, Color32::from_rgba_unmultiplied(100, 180, 255, 130)),
+        );
+        painter_kerja.line_segment(
+            [
+                Pos2::new(rect_kanvas.min.x, pusat_kanvas.y),
+                Pos2::new(rect_kanvas.max.x, pusat_kanvas.y),
+            ],
+            Stroke::new(1.0, Color32::from_rgba_unmultiplied(100, 180, 255, 130)),
+        );
     }
 
     // Interaksi Weight Paint atau Spline Pin saat klik/drag di Viewport
