@@ -1,4 +1,6 @@
-use crate::model::{bangun_auto_mesh, ModeKinematika, ProyekAnimus, TipeBezier, TipeNode};
+use crate::model::{
+    bangun_auto_mesh_dengan_mask, ModeKinematika, ProyekAnimus, TipeBezier, TipeNode,
+};
 use crate::ui::{AlatViewport, StateAntarmuka};
 use egui::{Color32, RichText, Ui};
 
@@ -97,12 +99,12 @@ fn gambar_inspector_layer(
     egui::CollapsingHeader::new("Auto Mesh Toolbox")
         .default_open(true)
         .show(ui, |ui| {
-            let (lebar, tinggi) = proyek
+            let (lebar, tinggi, mask_alfa) = proyek
                 .folder_character
                 .cari_node(id_layer)
                 .and_then(|n| n.data_gambar.as_ref())
-                .map(|g| (g.lebar as f32, g.tinggi as f32))
-                .unwrap_or((180.0, 180.0));
+                .map(|g| (g.lebar as f32, g.tinggi as f32, g.mask_alfa.clone()))
+                .unwrap_or((180.0, 180.0, None));
 
             let mut param = proyek
                 .peta_mesh
@@ -148,7 +150,13 @@ fn gambar_inspector_layer(
                 if ui.button("Generate / Rebuild Mesh").clicked()
                     || (berubah && (param.auto_mesh || param.auto_outline))
                 {
-                    let mesh_baru = bangun_auto_mesh(id_layer, lebar, tinggi, &param);
+                    let mesh_baru = bangun_auto_mesh_dengan_mask(
+                        id_layer,
+                        lebar,
+                        tinggi,
+                        &param,
+                        mask_alfa.as_ref(),
+                    );
                     proyek.peta_mesh.insert(id_layer.to_string(), mesh_baru);
                 }
                 if proyek.peta_mesh.contains_key(id_layer)

@@ -1,6 +1,6 @@
 use crate::model::{
-    bangun_auto_mesh, validasi_nama_unik, KategoriRoot, NodeHierarki, ParameterAutoMesh,
-    ProyekAnimus, TipeNode,
+    bangun_auto_mesh_dengan_mask, validasi_nama_unik, KategoriRoot, NodeHierarki,
+    ParameterAutoMesh, ProyekAnimus, TipeNode,
 };
 use crate::ui::StateAntarmuka;
 use egui::{Color32, RichText, Sense, Ui};
@@ -127,12 +127,18 @@ pub fn gambar_panel_hierarki(
         }
         AksiKonteksHierarki::BuatAutoMesh(id) => {
             if let Some(node) = proyek.folder_character.cari_node(&id) {
-                let (w, h) = node
+                let (w, h, mask_opt) = node
                     .data_gambar
                     .as_ref()
-                    .map(|g| (g.lebar as f32, g.tinggi as f32))
-                    .unwrap_or((180.0, 180.0));
-                let mesh = bangun_auto_mesh(&id, w, h, &ParameterAutoMesh::default());
+                    .map(|g| (g.lebar as f32, g.tinggi as f32, g.mask_alfa.as_ref()))
+                    .unwrap_or((180.0, 180.0, None));
+                let mesh = bangun_auto_mesh_dengan_mask(
+                    &id,
+                    w,
+                    h,
+                    &ParameterAutoMesh::default(),
+                    mask_opt,
+                );
                 state_ui.tambah_log(
                     "MESH",
                     format!(

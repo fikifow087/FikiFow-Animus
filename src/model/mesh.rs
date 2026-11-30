@@ -1,3 +1,4 @@
+use crate::model::MaskAlfa;
 use delaunator::{triangulate, Point};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -81,29 +82,38 @@ impl DataMesh {
 }
 
 /// Membangun Mesh poligon secara otomatis dari dimensi layer dan parameter Auto Mesh.
-/// Jika `piksel_rgba` tersedia, batas kontur disesuaikan dengan area piksel non-transparan.
 pub fn bangun_auto_mesh(
     id_layer: &str,
     lebar: f32,
     tinggi: f32,
     parameter: &ParameterAutoMesh,
 ) -> DataMesh {
-    let setengah_w = (lebar * 0.5).max(4.0) + parameter.outline_expand.max(0.0);
-    let setengah_h = (tinggi * 0.5).max(4.0) + parameter.outline_expand.max(0.0);
+    bangun_auto_mesh_dengan_mask(id_layer, lebar, tinggi, parameter, None)
+}
 
-    let jumlah_sisi = (parameter.outline_density.clamp(4.0, 64.0) as usize).max(4);
+/// Membangun Mesh poligon bergaya Live2D:
+/// 1. Jika `mask_alfa` tersedia, lakukan dilasi (`outline_expand`) + Marching Squares contour tracing + arc-length resampling (`outline_density`).
+/// 2. Bangkitkan interior points berbentuk kisi heksagonal (staggered equilateral) yang hanya berada di dalam kontur.
+/// 3. Triangulasi Delaunay + buang segitiga di luar kontur + Laplacian smoothing (`mesh_neatness`).
+pub fn bangun_auto_mesh_dengan_mask(
+    id_layer: &str,
+    lebar: f32,
+    tinggi: f32,
+    parameter: &ParameterAutoMesh,
+    mask_alfa: Option<&MaskAlfa>,
+) -> DataMesh {
+    let lebar = lebar.max(4.0);
+    let tinggi = tinggi.max(4.0);
     let mut daftar_vertex: Vec<VertexMesh> = Vec::new();
     let mut titik_delaunay: Vec<Point> = Vec::new();
 
-    // 1. Bangkitkan titik outline mengelilingi persegi panjang batas layer
-    let segmen_per_sisi = (jumlah_sisi / 4).max(2);
     let tambah_titik = |x: f32,
                         y: f32,
                         adalah_outline: bool,
                         daftar_v: &mut Vec<VertexMesh>,
                         titik_d: &mut Vec<Point>| {
-        let u = ((x / (lebar.max(1.0))) + 0.5).clamp(0.0, 1.0);
-        let v = ((y / (tinggi.max(1.0))) + 0.5).clamp(0.0, 1.0);
+        let u = ((x / lebar) + 0.5).clamp(0.0, 1.0);
+        let v = ((y / tinggi) + 0.5).clamp(0.0, 1.0);
         daftar_v.push(VertexMesh {
             posisi_awal: [x, y],
             posisi_saat_ini: [x, y],
@@ -117,60 +127,126 @@ pub fn bangun_auto_mesh(
         });
     };
 
-    // Sisi atas (kiri -> kanan)
-    for i in 0..segmen_per_sisi {
-        let t = i as f32 / segmen_per_sisi as f32;
-        let x = -setengah_w + t * (2.0 * setengah_w);
-        tambah_titik(x, -setengah_h, true, &mut daftar_vertex, &mut titik_delaunay);
-    }
-    // Sisi kanan (atas -> bawah)
-    for i in 0..segmen_per_sisi {
-        let t = i as f32 / segmen_per_sisi as f32;
-        let y = -setengah_h + t * (2.0 * setengah_h);
-        tambah_titik(setengah_w, y, true, &mut daftar_vertex, &mut titik_delaunay);
-    }
-    // Sisi bawah (kanan -> kiri)
-    for i in 0..segmen_per_sisi {
-        let t = i as f32 / segmen_per_sisi as f32;
-        let x = setengah_w - t * (2.0 * setengah_w);
-        tambah_titik(x, setengah_h, true, &mut daftar_vertex, &mut titik_delaunay);
-    }
-    // Sisi kiri (bawah -> atas)
-    for i in 0..segmen_per_sisi {
-        let t = i as f32 / segmen_per_sisi as f32;
-        let y = setengah_h - t * (2.0 * setengah_h);
-        tambah_titik(-setengah_w, y, true, &mut daftar_vertex, &mut titik_delaunay);
+    // 1. Bangkitkan titik outline (dari alpha contour jika ada, atau persegi panjang jika tidak)
+    let mut poligon_outline: Vec<[f32; 2]> = if parameter.auto_outline {
+        mask_alfa
+            .and_then(|m| lacak_kontur_alfa(m, lebar, tinggi, parameter.outline_expand))
+            .unwrap_or_else(|| bangkitkan_kontur_persegi(lebar, tinggi, parameter.outline_expand))
+    } else {
+        bangkitkan_kontur_persegi(lebar, tinggi, parameter.outline_expand)
+    };
+
+    if poligon_outline.len() < 3 {
+        poligon_outline = bangkitkan_kontur_persegi(lebar, tinggi, parameter.outline_expand);
     }
 
-    // 2. Jika bukan mode Outline-Only, bangkitkan inside vertices
+    let jumlah_outline = (parameter.outline_density.clamp(4.0, 64.0) * 2.0).round() as usize;
+    let outline_terresample = resample_poligon_tertutup(&poligon_outline, jumlah_outline.max(8));
+
+    for &pt in &outline_terresample {
+        tambah_titik(pt[0], pt[1], true, &mut daftar_vertex, &mut titik_delaunay);
+    }
+
+    // 2. Jika bukan mode Outline-Only, bangkitkan titik interior kisi heksagonal di dalam kontur
     if !parameter.outline_only {
-        let kolom = (parameter.mesh_density.clamp(2.0, 32.0) as usize).max(2);
-        let baris = kolom;
+        let (mut min_x, mut max_x, mut min_y, mut max_y) =
+            (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
+        for &[x, y] in &outline_terresample {
+            min_x = min_x.min(x);
+            max_x = max_x.max(x);
+            min_y = min_y.min(y);
+            max_y = max_y.max(y);
+        }
+        let bentang = (max_x - min_x).max(max_y - min_y).max(16.0);
+        let div = parameter.mesh_density.clamp(2.0, 32.0);
+        let step_x = (bentang / div).max(6.0);
+        let step_y = step_x * 0.866_025_4; // sqrt(3)/2 untuk segitiga sama sisi
+        let margin_tepi = step_x * 0.42;
         let faktor_kerapian = parameter.mesh_neatness.clamp(0.0, 1.0);
-        for iy in 1..baris {
-            for ix in 1..kolom {
-                let fx = ix as f32 / kolom as f32;
-                let fy = iy as f32 / baris as f32;
-                // Sedikit offset jika neatness < 1.0 agar jaring lebih organik
-                let jitter = (1.0 - faktor_kerapian) * 0.12;
-                let jx = if (ix + iy) % 2 == 0 { jitter } else { -jitter };
-                let jy = if iy % 2 == 0 { -jitter } else { jitter };
-                let x = (-setengah_w + (fx + jx).clamp(0.05, 0.95) * (2.0 * setengah_w))
-                    .clamp(-setengah_w * 0.95, setengah_w * 0.95);
-                let y = (-setengah_h + (fy + jy).clamp(0.05, 0.95) * (2.0 * setengah_h))
-                    .clamp(-setengah_h * 0.95, setengah_h * 0.95);
-                tambah_titik(x, y, false, &mut daftar_vertex, &mut titik_delaunay);
+
+        let mut iy = 0usize;
+        let mut y = min_y + step_y * 0.5;
+        while y < max_y {
+            let offset_x = if iy % 2 == 1 { step_x * 0.5 } else { 0.0 };
+            let mut ix = 0usize;
+            let mut x = min_x + step_x * 0.5 + offset_x;
+            while x < max_x {
+                let jitter = (1.0 - faktor_kerapian) * step_x * 0.18;
+                let px = x + if (ix + iy) % 2 == 0 { jitter } else { -jitter };
+                let py = y + if iy % 2 == 0 { -jitter } else { jitter };
+
+                if titik_di_dalam_poligon([px, py], &outline_terresample)
+                    && jarak_ke_poligon([px, py], &outline_terresample) >= margin_tepi
+                {
+                    tambah_titik(px, py, false, &mut daftar_vertex, &mut titik_delaunay);
+                }
+                x += step_x;
+                ix += 1;
             }
+            y += step_y;
+            iy += 1;
         }
     }
 
-    // 3. Triangulasi Delaunay
+    // 3. Triangulasi Delaunay + buang segitiga yang pusatnya di luar kontur
     let hasil_triangulasi = triangulate(&titik_delaunay);
     let mut daftar_segitiga = Vec::with_capacity(hasil_triangulasi.triangles.len() / 3);
     for chunk in hasil_triangulasi.triangles.chunks_exact(3) {
-        daftar_segitiga.push(SegitigaMesh {
-            indeks: [chunk[0], chunk[1], chunk[2]],
-        });
+        let p0 = daftar_vertex[chunk[0]].posisi_awal;
+        let p1 = daftar_vertex[chunk[1]].posisi_awal;
+        let p2 = daftar_vertex[chunk[2]].posisi_awal;
+        let pusat = [(p0[0] + p1[0] + p2[0]) / 3.0, (p0[1] + p1[1] + p2[1]) / 3.0];
+        if titik_di_dalam_poligon(pusat, &outline_terresample) {
+            daftar_segitiga.push(SegitigaMesh {
+                indeks: [chunk[0], chunk[1], chunk[2]],
+            });
+        }
+    }
+
+    // 4. Laplacian smoothing ringan pada titik interior agar segitiga makin rapi (berbasis mesh_neatness)
+    let jumlah_pass = (parameter.mesh_neatness.clamp(0.0, 1.0) * 3.0).round() as usize;
+    if jumlah_pass > 0 && !daftar_segitiga.is_empty() {
+        let n_vert = daftar_vertex.len();
+        let mut tetangga: Vec<Vec<usize>> = vec![Vec::new(); n_vert];
+        for tri in &daftar_segitiga {
+            for &(a, b) in &[
+                (tri.indeks[0], tri.indeks[1]),
+                (tri.indeks[1], tri.indeks[2]),
+                (tri.indeks[2], tri.indeks[0]),
+            ] {
+                if !tetangga[a].contains(&b) {
+                    tetangga[a].push(b);
+                }
+                if !tetangga[b].contains(&a) {
+                    tetangga[b].push(a);
+                }
+            }
+        }
+        for _ in 0..jumlah_pass {
+            let posisi_lama: Vec<[f32; 2]> = daftar_vertex.iter().map(|v| v.posisi_awal).collect();
+            for i in 0..n_vert {
+                if daftar_vertex[i].adalah_outline || tetangga[i].is_empty() {
+                    continue;
+                }
+                let mut sx = 0.0f32;
+                let mut sy = 0.0f32;
+                for &t in &tetangga[i] {
+                    sx += posisi_lama[t][0];
+                    sy += posisi_lama[t][1];
+                }
+                let k = tetangga[i].len() as f32;
+                let nx = posisi_lama[i][0] * 0.45 + (sx / k) * 0.55;
+                let ny = posisi_lama[i][1] * 0.45 + (sy / k) * 0.55;
+                if titik_di_dalam_poligon([nx, ny], &outline_terresample) {
+                    daftar_vertex[i].posisi_awal = [nx, ny];
+                    daftar_vertex[i].posisi_saat_ini = [nx, ny];
+                    daftar_vertex[i].uv = [
+                        ((nx / lebar) + 0.5).clamp(0.0, 1.0),
+                        ((ny / tinggi) + 0.5).clamp(0.0, 1.0),
+                    ];
+                }
+            }
+        }
     }
 
     DataMesh {
@@ -181,4 +257,272 @@ pub fn bangun_auto_mesh(
         daftar_vertex,
         daftar_segitiga,
     }
+}
+
+fn bangkitkan_kontur_persegi(lebar: f32, tinggi: f32, expand: f32) -> Vec<[f32; 2]> {
+    let sw = (lebar * 0.5).max(4.0) + expand.max(0.0);
+    let sh = (tinggi * 0.5).max(4.0) + expand.max(0.0);
+    vec![[-sw, -sh], [sw, -sh], [sw, sh], [-sw, sh]]
+}
+
+/// Melacak kontur siluet piksel non-transparan menggunakan dilasi morfologi + Marching Squares.
+fn lacak_kontur_alfa(
+    mask: &MaskAlfa,
+    lebar_layer: f32,
+    tinggi_layer: f32,
+    expand_px: f32,
+) -> Option<Vec<[f32; 2]>> {
+    if mask.lebar < 2 || mask.tinggi < 2 || mask.alfa.is_empty() {
+        return None;
+    }
+    let mw = mask.lebar as usize;
+    let mh = mask.tinggi as usize;
+
+    let rx = ((expand_px.max(0.0) / lebar_layer.max(1.0)) * mw as f32).max(0.5);
+    let ry = ((expand_px.max(0.0) / tinggi_layer.max(1.0)) * mh as f32).max(0.5);
+    let pad = (rx.max(ry).ceil() as usize).clamp(2, 16);
+    let pw = mw + 2 * pad;
+    let ph = mh + 2 * pad;
+
+    let mut solid = vec![false; pw * ph];
+    let mut ada_piksel = false;
+    for y in 0..mh {
+        for x in 0..mw {
+            if mask.alfa[y * mw + x] > 12 {
+                solid[(y + pad) * pw + (x + pad)] = true;
+                ada_piksel = true;
+            }
+        }
+    }
+    if !ada_piksel {
+        return None;
+    }
+
+    // Dilasi elips sesuai Outline Expand
+    let irx = rx.ceil() as isize;
+    let iry = ry.ceil() as isize;
+    let mut dilasi = solid.clone();
+    for y in 0..ph as isize {
+        for x in 0..pw as isize {
+            if !solid[y as usize * pw + x as usize] {
+                continue;
+            }
+            for dy in -iry..=iry {
+                let ny = y + dy;
+                if ny < 1 || ny >= (ph as isize - 1) {
+                    continue;
+                }
+                for dx in -irx..=irx {
+                    let nx = x + dx;
+                    if nx < 1 || nx >= (pw as isize - 1) {
+                        continue;
+                    }
+                    let dist = (dx as f32 / rx).powi(2) + (dy as f32 / ry).powi(2);
+                    if dist <= 1.05 {
+                        dilasi[ny as usize * pw + nx as usize] = true;
+                    }
+                }
+            }
+        }
+    }
+
+    // Marching Squares: kumpulkan segmen batas (pakai koordinat grid dikali 2 agar integer hash tepat)
+    let mut segmen: Vec<([i32; 2], [i32; 2])> = Vec::new();
+    for y in 0..(ph - 1) {
+        for x in 0..(pw - 1) {
+            let tl = dilasi[y * pw + x] as u8;
+            let tr = dilasi[y * pw + (x + 1)] as u8;
+            let br = dilasi[(y + 1) * pw + (x + 1)] as u8;
+            let bl = dilasi[(y + 1) * pw + x] as u8;
+            let kode = (tl << 3) | (tr << 2) | (br << 1) | bl;
+            if kode == 0 || kode == 15 {
+                continue;
+            }
+            let cx = (x as i32) * 2;
+            let cy = (y as i32) * 2;
+            let top = [cx + 1, cy];
+            let right = [cx + 2, cy + 1];
+            let bottom = [cx + 1, cy + 2];
+            let left = [cx, cy + 1];
+            match kode {
+                1 | 14 => segmen.push((left, bottom)),
+                2 | 13 => segmen.push((bottom, right)),
+                3 | 12 => segmen.push((left, right)),
+                4 | 11 => segmen.push((top, right)),
+                5 => {
+                    segmen.push((left, top));
+                    segmen.push((bottom, right));
+                }
+                6 | 9 => segmen.push((top, bottom)),
+                7 | 8 => segmen.push((left, top)),
+                10 => {
+                    segmen.push((top, right));
+                    segmen.push((left, bottom));
+                }
+                _ => {}
+            }
+        }
+    }
+    if segmen.is_empty() {
+        return None;
+    }
+
+    // Rangkai segmen menjadi loop tertutup dan pilih loop terpanjang
+    let mut adj: HashMap<[i32; 2], Vec<usize>> = HashMap::new();
+    for (idx, &(a, b)) in segmen.iter().enumerate() {
+        adj.entry(a).or_default().push(idx);
+        adj.entry(b).or_default().push(idx);
+    }
+    let mut terpakai = vec![false; segmen.len()];
+    let mut loop_terbaik: Vec<[i32; 2]> = Vec::new();
+
+    for i in 0..segmen.len() {
+        if terpakai[i] {
+            continue;
+        }
+        terpakai[i] = true;
+        let awal = segmen[i].0;
+        let mut cur = segmen[i].1;
+        let mut loop_pts = vec![awal, cur];
+        while cur != awal {
+            let mut ketemu = false;
+            if let Some(kandidat) = adj.get(&cur) {
+                for &s_idx in kandidat {
+                    if terpakai[s_idx] {
+                        continue;
+                    }
+                    terpakai[s_idx] = true;
+                    let (a, b) = segmen[s_idx];
+                    cur = if a == cur { b } else { a };
+                    if cur != awal {
+                        loop_pts.push(cur);
+                    }
+                    ketemu = true;
+                    break;
+                }
+            }
+            if !ketemu {
+                break;
+            }
+        }
+        if loop_pts.len() > loop_terbaik.len() {
+            loop_terbaik = loop_pts;
+        }
+    }
+
+    if loop_terbaik.len() < 4 {
+        return None;
+    }
+
+    // Konversi ke koordinat lokal layer + 2 pass Chaikin/Laplacian smoothing agar kurva halus
+    let mut poligon: Vec<[f32; 2]> = loop_terbaik
+        .into_iter()
+        .map(|[gx2, gy2]| {
+            let gx = gx2 as f32 * 0.5 - pad as f32;
+            let gy = gy2 as f32 * 0.5 - pad as f32;
+            [
+                ((gx / mw as f32) - 0.5) * lebar_layer,
+                ((gy / mh as f32) - 0.5) * tinggi_layer,
+            ]
+        })
+        .collect();
+
+    for _ in 0..2 {
+        let n = poligon.len();
+        let mut halus = Vec::with_capacity(n);
+        for i in 0..n {
+            let prev = poligon[(i + n - 1) % n];
+            let curr = poligon[i];
+            let next = poligon[(i + 1) % n];
+            halus.push([
+                prev[0] * 0.25 + curr[0] * 0.5 + next[0] * 0.25,
+                prev[1] * 0.25 + curr[1] * 0.5 + next[1] * 0.25,
+            ]);
+        }
+        poligon = halus;
+    }
+
+    Some(poligon)
+}
+
+fn resample_poligon_tertutup(poligon: &[[f32; 2]], jumlah: usize) -> Vec<[f32; 2]> {
+    let n = poligon.len();
+    if n < 3 || jumlah < 3 {
+        return poligon.to_vec();
+    }
+    let mut kumulatif = Vec::with_capacity(n + 1);
+    kumulatif.push(0.0f32);
+    let mut total = 0.0f32;
+    for i in 0..n {
+        let a = poligon[i];
+        let b = poligon[(i + 1) % n];
+        let d = ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2)).sqrt();
+        total += d;
+        kumulatif.push(total);
+    }
+    if total <= 1e-4 {
+        return poligon.to_vec();
+    }
+
+    let mut hasil = Vec::with_capacity(jumlah);
+    let langkah = total / jumlah as f32;
+    let mut seg = 0usize;
+    for k in 0..jumlah {
+        let target = k as f32 * langkah;
+        while seg + 1 < n && kumulatif[seg + 1] < target {
+            seg += 1;
+        }
+        let s0 = kumulatif[seg];
+        let s1 = kumulatif[seg + 1];
+        let t = if (s1 - s0) > 1e-6 {
+            ((target - s0) / (s1 - s0)).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let a = poligon[seg];
+        let b = poligon[(seg + 1) % n];
+        hasil.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+    }
+    hasil
+}
+
+fn titik_di_dalam_poligon(p: [f32; 2], poligon: &[[f32; 2]]) -> bool {
+    let n = poligon.len();
+    let mut di_dalam = false;
+    let mut j = n - 1;
+    for i in 0..n {
+        let pi = poligon[i];
+        let pj = poligon[j];
+        if ((pi[1] > p[1]) != (pj[1] > p[1]))
+            && (p[0] < (pj[0] - pi[0]) * (p[1] - pi[1]) / ((pj[1] - pi[1]) + 1e-9) + pi[0])
+        {
+            di_dalam = !di_dalam;
+        }
+        j = i;
+    }
+    di_dalam
+}
+
+fn jarak_ke_poligon(p: [f32; 2], poligon: &[[f32; 2]]) -> f32 {
+    let n = poligon.len();
+    let mut min_d2 = f32::MAX;
+    for i in 0..n {
+        let a = poligon[i];
+        let b = poligon[(i + 1) % n];
+        let abx = b[0] - a[0];
+        let aby = b[1] - a[1];
+        let len2 = abx * abx + aby * aby;
+        let t = if len2 > 1e-6 {
+            (((p[0] - a[0]) * abx + (p[1] - a[1]) * aby) / len2).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let cx = a[0] + abx * t;
+        let cy = a[1] + aby * t;
+        let d2 = (p[0] - cx).powi(2) + (p[1] - cy).powi(2);
+        if d2 < min_d2 {
+            min_d2 = d2;
+        }
+    }
+    min_d2.sqrt()
 }

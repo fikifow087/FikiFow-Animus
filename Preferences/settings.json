@@ -3,6 +3,6 @@
   "tampilkan_rulers": true,
   "tampilkan_sumbu_tengah": true,
   "port_mcp": 7420,
-  "api_grafis": "OpenGL",
-  "versi_api": "2.0"
+  "api_grafis": "Vulkan",
+  "versi_api": "1.2"
 }

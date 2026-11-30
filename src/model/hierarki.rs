@@ -60,6 +60,57 @@ pub struct StateAwal {
     pub titik_kontrol_warp_awal: Vec<[f32; 2]>,
 }
 
+/// Mask alpha terkompresi (maks 128x128) untuk tracing kontur Auto Mesh tanpa menahan buffer RGBA penuh.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MaskAlfa {
+    pub lebar: u32,
+    pub tinggi: u32,
+    pub alfa: Vec<u8>,
+}
+
+impl MaskAlfa {
+    /// Membuat `MaskAlfa` dari buffer RGBA8 dengan downscale otomatis ke maks 128 px per sisi.
+    pub fn dari_rgba(rgba: &[u8], lebar_asli: u32, tinggi_asli: u32) -> Self {
+        const MAKS_DIM: u32 = 128;
+        if lebar_asli == 0 || tinggi_asli == 0 || rgba.is_empty() {
+            return Self {
+                lebar: 0,
+                tinggi: 0,
+                alfa: Vec::new(),
+            };
+        }
+        let skala = (lebar_asli.max(tinggi_asli) as f32 / MAKS_DIM as f32).max(1.0);
+        let lebar = ((lebar_asli as f32 / skala).round() as u32).clamp(1, MAKS_DIM);
+        let tinggi = ((tinggi_asli as f32 / skala).round() as u32).clamp(1, MAKS_DIM);
+        let mut alfa = vec![0u8; (lebar * tinggi) as usize];
+
+        for y in 0..tinggi {
+            let sy0 = ((y as f32 / tinggi as f32) * tinggi_asli as f32) as u32;
+            let sy1 = ((((y + 1) as f32 / tinggi as f32) * tinggi_asli as f32).ceil() as u32)
+                .min(tinggi_asli)
+                .max(sy0 + 1);
+            for x in 0..lebar {
+                let sx0 = ((x as f32 / lebar as f32) * lebar_asli as f32) as u32;
+                let sx1 = ((((x + 1) as f32 / lebar as f32) * lebar_asli as f32).ceil() as u32)
+                    .min(lebar_asli)
+                    .max(sx0 + 1);
+                let mut maks_a = 0u8;
+                for sy in sy0..sy1 {
+                    let row = (sy * lebar_asli) as usize;
+                    for sx in sx0..sx1 {
+                        let idx = (row + sx as usize) * 4 + 3;
+                        if idx < rgba.len() {
+                            maks_a = maks_a.max(rgba[idx]);
+                        }
+                    }
+                }
+                alfa[(y * lebar + x) as usize] = maks_a;
+            }
+        }
+        Self { lebar, tinggi, alfa }
+    }
+}
+
 /// Data gambar raster (piksel_rgba dibebaskan dari RAM CPU setelah diunggah ke tekstur GPU).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DataGambarLayer {
@@ -67,6 +118,9 @@ pub struct DataGambarLayer {
     pub tinggi: u32,
     /// Piksel RGBA8 (opsional agar bisa dibebaskan setelah upload ke GPU)
     pub piksel_rgba: Option<Vec<u8>>,
+    /// Mask alpha kecil (<=128x128) yang tetap disimpan di RAM untuk Auto Mesh contour tracing.
+    #[serde(default)]
+    pub mask_alfa: Option<MaskAlfa>,
 }
 
 /// Satu node/layer di dalam sistem Hierarchy.
