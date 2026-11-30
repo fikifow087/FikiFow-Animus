@@ -149,10 +149,6 @@ pub fn gambar_viewport(
         }
     }
 
-    // Chip toggle digambar lebih dulu (setelah area drag) agar klik pada Rulers/Guides
-    // langsung berlaku di frame yang sama, bukan tertunda atau tertelan area drag viewport.
-    gambar_toggle_guide(ui, rect_kerja, pengaturan, &palet);
-
     let pusat_vp = rect_kerja.center();
     let painter_kerja = ui.painter_at(rect_kerja);
 
@@ -643,6 +639,10 @@ pub fn gambar_viewport(
             &palet,
         );
     }
+
+    // Chip toggle Rulers & Guides digambar paling akhir agar tidak tertutup kanvas/tekstur
+    // di viewport. Widget tetap menang atas area drag karena didaftarkan setelahnya.
+    gambar_toggle_guide(ui, rect_kerja, pengaturan, &palet);
 }
 
 /// Chip melayang di pojok kanan-atas Viewport untuk menyalakan/mematikan Rulers & Guides.
