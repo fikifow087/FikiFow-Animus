@@ -19,6 +19,9 @@ pub struct StateViewport {
     /// Dirty flag: false saat ada layer yang belum ter-upload ke GPU.
     /// Setelah semua siap, kita skip traversal setiap frame → viewport tidak lag.
     pub semua_tekstur_siap: bool,
+    /// Warna solid latar belakang kanvas (di atas checkerboard) & opasitasnya (0.0..=1.0).
+    pub warna_kanvas_solid: Color32,
+    pub opasitas_kanvas_solid: f32,
 }
 
 impl Default for StateViewport {
@@ -31,6 +34,8 @@ impl Default for StateViewport {
             pin_spline_sedang_diseret: None,
             bone_sedang_diseret: None,
             semua_tekstur_siap: false,
+            warna_kanvas_solid: Color32::from_rgb(220, 220, 220),
+            opasitas_kanvas_solid: 0.0,
         }
     }
 }
@@ -170,6 +175,16 @@ pub fn gambar_viewport(
         16.0 * state_vp.zoom.clamp(0.4, 2.0),
         &palet,
     );
+    if state_vp.opasitas_kanvas_solid > 0.001 {
+        let alpha_bg = (state_vp.opasitas_kanvas_solid.clamp(0.0, 1.0) * 255.0) as u8;
+        let warna_solid = Color32::from_rgba_unmultiplied(
+            state_vp.warna_kanvas_solid.r(),
+            state_vp.warna_kanvas_solid.g(),
+            state_vp.warna_kanvas_solid.b(),
+            alpha_bg,
+        );
+        painter_kerja.rect_filled(rect_kanvas, 0.0, warna_solid);
+    }
     painter_kerja.rect_stroke(rect_kanvas, 0.0, Stroke::new(1.0, palet.garis_kanvas));
 
     // Garis bantu sumbu tengah
@@ -639,6 +654,36 @@ pub fn gambar_viewport(
             &palet,
         );
     }
+
+    // Kontrol mengambang Warna Kanvas + Opacity (pojok kiri atas area kerja)
+    egui::Area::new(egui::Id::new("kontrol_warna_kanvas_vp"))
+        .fixed_pos(Pos2::new(rect_kerja.min.x + 8.0, rect_kerja.min.y + 8.0))
+        .show(ctx, |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Canvas:");
+                    let mut rgb = [
+                        state_vp.warna_kanvas_solid.r(),
+                        state_vp.warna_kanvas_solid.g(),
+                        state_vp.warna_kanvas_solid.b(),
+                    ];
+                    if ui.color_edit_button_srgb(&mut rgb).changed() {
+                        state_vp.warna_kanvas_solid = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
+                    }
+                    let mut persen = state_vp.opasitas_kanvas_solid * 100.0;
+                    if ui
+                        .add(
+                            egui::Slider::new(&mut persen, 0.0..=100.0)
+                                .show_value(true)
+                                .suffix("%"),
+                        )
+                        .changed()
+                    {
+                        state_vp.opasitas_kanvas_solid = (persen / 100.0).clamp(0.0, 1.0);
+                    }
+                });
+            });
+        });
 
     // Chip toggle Rulers & Guides digambar paling akhir agar tidak tertutup kanvas/tekstur
     // di viewport. Widget tetap menang atas area drag karena didaftarkan setelahnya.

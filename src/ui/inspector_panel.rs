@@ -146,10 +146,13 @@ fn gambar_inspector_layer(
             }
 
             let mut hapus_mesh = false;
+            if berubah {
+                if let Some(mesh_lama) = proyek.peta_mesh.get_mut(id_layer) {
+                    mesh_lama.parameter = param.clone();
+                }
+            }
             ui.horizontal(|ui| {
-                if ui.button("Generate / Rebuild Mesh").clicked()
-                    || (berubah && (param.auto_mesh || param.auto_outline))
-                {
+                if ui.button("Generate / Rebuild Mesh").clicked() {
                     let mesh_baru = bangun_auto_mesh_dengan_mask(
                         id_layer,
                         lebar,
