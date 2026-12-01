@@ -69,6 +69,9 @@ pub struct StateAntarmuka {
     /// ID layer yang baru saja dipilih langsung dari Viewport (pixel picking).
     /// Dipakai panel Hierarchy sekali untuk auto-scroll (`scroll_to_me`) lalu dikosongkan.
     pub id_baru_dipilih_viewport: Option<String>,
+    /// Universal Transform Gizmo di Viewport (posisi & rotasi node terpilih).
+    /// Aktif secara bawaan; di-toggle lewat toolbar vertikal Viewport atau keybind.
+    pub tampilkan_gizmo_transform: bool,
     /// Parameter Auto Mesh Toolbox per layer untuk layer yang **belum** punya Mesh.
     /// Mesh yang sudah ada menyimpan parameternya sendiri di `DataMesh.parameter`.
     pub parameter_auto_mesh: HashMap<String, ParameterAutoMesh>,
@@ -107,6 +110,7 @@ impl Default for StateAntarmuka {
             keybind_modifier_sebelum: (false, false, false),
             parameter_auto_mesh: HashMap::new(),
             id_baru_dipilih_viewport: None,
+            tampilkan_gizmo_transform: true,
         }
     }
 }
@@ -143,6 +147,14 @@ impl StateAntarmuka {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn uji_default_gizmo_transform_aktif() {
+        assert!(
+            StateAntarmuka::default().tampilkan_gizmo_transform,
+            "Universal Transform Gizmo harus aktif secara bawaan"
+        );
+    }
 
     #[test]
     fn uji_parameter_auto_mesh_bertahan_antar_frame() {

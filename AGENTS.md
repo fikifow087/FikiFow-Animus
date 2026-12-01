@@ -47,6 +47,7 @@ cargo +stable-x86_64-pc-windows-gnu build --release
     - `meshing/triangulasi.rs` — Delaunay (`delaunator`) + buang segitiga di luar kontur + Laplacian smoothing.
     - `meshing/geometri.rs` — primitif 2D: kontur persegi, resampling arc-length, point-in-polygon, jarak ke tepi, penghalusan polygon.
   - `pemilihan.rs` — kalkulasi *Pixel-Accurate Layer Picking*: titik dunia → `(u, v)` tekstur (transformasi balik, barisentrik segitiga mesh terdeformasi, grid Spline/Warp) + uji alpha piksel. Entry point `pilih_layer_di_titik()`.
+  - `gizmo.rs` — kalkulasi *Universal Transform Gizmo*: geometri handle layar (`GeometriGizmo`, `mode_di_titik`), `DragGizmo`, dan `terapkan_drag_gizmo()` untuk geser posisi X/Y/bebas & rotasi `transformasi.rotasi_derajat` (dinormalkan ke `(-180, 180]`).
   - `tulang.rs` — `DataBone`, solver FK rantai & IK 2-tulang (`hitung_fk_rantai`, `hitung_ik_dua_tulang`).
   - `deformer.rs` — `DataWarpDeformer` (2D Grid Cage FFD bilinear) & `DataSplineDeformer`.
   - `animasi.rs` — Dopesheet, keyframe, timeline playback.
@@ -54,7 +55,7 @@ cargo +stable-x86_64-pc-windows-gnu build --release
 - `src/ui/`
   - `mod.rs` — `StateAntarmuka` (alat aktif, state dialog, `perlu_reset_cache_tekstur`, log konsol F1).
   - `app.rs` — Layout utama bergaya Affinity v3 (Toolbar, Hierarchy kiri, Viewport tengah, Inspector kanan, Dopesheet bawah).
-  - `viewport.rs` — Render kanvas checkerboard, rulers, sumbu tengah, tekstur GPU (`egui::Mesh` terdeformasi saat punya Mesh/Warp/Spline, atau `image` biasa), wireframe, Weight Paint, dan interaksi drag titik kontrol Warp/Spline/Bone.
+  - `viewport.rs` — Render kanvas checkerboard, rulers, sumbu tengah, tekstur GPU (`egui::Mesh` terdeformasi saat punya Mesh/Warp/Spline, atau quad 4 sudut saat statis), wireframe, Weight Paint, interaksi drag titik kontrol Warp/Spline/Bone, Universal Transform Gizmo (gambar + drag), dan toolbar vertikal mengambang di kiri atas Viewport.
   - `hierarki_panel.rs` — Tree Hierarchy, visibility toggle, context menu (`Auto Mesh`, `Create Bone`, `Create Warp Deformer`, `Move Up/Down`, `Delete`).
   - `inspector_panel.rs` — Properti node/mesh/bone/warp terpilih.
   - `dopesheet_panel.rs` — Timeline & keyframe.
@@ -81,10 +82,16 @@ Jangan sampai regresi pada poin-poin berikut:
    - Submodul `meshing` bekerja pada `[f32; 2]`/indeks, bukan `VertexMesh`, agar algoritma bisa diganti tanpa mengubah format `.animus_rig`.
 5. **Drag Titik Kontrol Responsif (`src/ui/viewport.rs`)**:
    - Gunakan `primary_pressed()` + radius `18 px` (pilih kandidat terdekat) + update selama `primary_down()` memakai `latest_pos()`, bukan `drag_started_by` / `respon_vp.dragged()`.
+   - Input pointer dibaca **sekali** di awal frame (sebelum render) agar gizmo, drag titik kontrol, dan pixel picking konsisten.
+6. **Universal Transform Gizmo (`src/model/gizmo.rs` + `src/ui/viewport.rs`)**:
+   - Hit-test handle gizmo (pusat → panah X → panah Y → cincin rotasi) dijalankan **sebelum** pixel picking; bila gizmo menang, drag Warp/Spline/Bone & seleksi layer dilewati (`state_vp.drag_gizmo.is_none()`).
+   - Ukuran handle konstan di layar (`PANJANG_SUMBU_GIZMO`, `RADIUS_CINCIN_GIZMO`), sedangkan perhitungan posisi memakai koordinat dunia; drag selalu dihitung dari kondisi awal (`DragGizmo`) agar tidak snap.
+   - `transformasi.rotasi_derajat` **wajib** diterapkan di renderer (quad statis + `hitung_posisi_vertex` mesh/grid) dan di `pemilihan::posisi_lokal_ke_dunia`, supaya gambar, wireframe, dan hasil klik selalu sinkron.
+- Gambar gizmo **wajib** disaring lewat `saring_gizmo_aktif(state_ui.tampilkan_gizmo_transform, ...)`; jangan memanggil `gambar_gizmo_transform` dengan info hasil hitung ulang tanpa cek flag (bug: toggle toolbar / `Q` tidak menyembunyikan gizmo). Toggle saat drag juga mereset `StateViewport.drag_gizmo`.
 
 ---
 
-## 6. Status Terakhir (Per 2026-11-30)
-- `cargo +stable-x86_64-pc-windows-gnu test`: **3 passed, 0 failed**.
+## 6. Status Terakhir (Per 2026-12-01)
+- `cargo +stable-x86_64-pc-windows-gnu test`: **56 passed, 0 failed** (termasuk gizmo, pixel picking, meshing, keybind).
 - `cargo +stable-x86_64-pc-windows-gnu build --release`: sukses (`target\release\fikifow_animus.exe`, ~15 MB).
 - Fitur inti v0.1 Prototype (PSD Importer hemat RAM + urutan layer sesuai Photoshop, Viewport bebas lag, Textured Warp Mesh + drag titik kontrol responsif, Hierarchy kontras tinggi + root folder merah, FK/IK Bone, Dopesheet, MCP port 7420) sudah terimplementasi dan terkompilasi.

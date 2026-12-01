@@ -290,13 +290,16 @@ pub enum AksiKeybind {
     SimpanSebagai,
     /// Load Rig.
     MuatRig,
+    /// Toggle Universal Transform Gizmo di Viewport.
+    ToggleGizmoTransform,
 }
 
 impl AksiKeybind {
-    pub const SEMUA: [AksiKeybind; 3] = [
+    pub const SEMUA: [AksiKeybind; 4] = [
         AksiKeybind::SimpanRig,
         AksiKeybind::SimpanSebagai,
         AksiKeybind::MuatRig,
+        AksiKeybind::ToggleGizmoTransform,
     ];
 
     /// Label English yang tampil di Preferences → Keybinds.
@@ -305,6 +308,7 @@ impl AksiKeybind {
             AksiKeybind::SimpanRig => "Save",
             AksiKeybind::SimpanSebagai => "Save As",
             AksiKeybind::MuatRig => "Load",
+            AksiKeybind::ToggleGizmoTransform => "Transform Gizmo",
         }
     }
 }
@@ -391,6 +395,7 @@ pub struct PetaKeybind {
     pub simpan_rig: KeybindKombinasi,
     pub simpan_sebagai: KeybindKombinasi,
     pub muat_rig: KeybindKombinasi,
+    pub toggle_gizmo_transform: KeybindKombinasi,
 }
 
 impl Default for PetaKeybind {
@@ -399,6 +404,7 @@ impl Default for PetaKeybind {
             simpan_rig: KeybindKombinasi::baru(vec![TombolKeybind::Ctrl, TombolKeybind::S]),
             simpan_sebagai: KeybindKombinasi::default(),
             muat_rig: KeybindKombinasi::default(),
+            toggle_gizmo_transform: KeybindKombinasi::baru(vec![TombolKeybind::Q]),
         }
     }
 }
@@ -409,6 +415,7 @@ impl PetaKeybind {
             AksiKeybind::SimpanRig => &self.simpan_rig,
             AksiKeybind::SimpanSebagai => &self.simpan_sebagai,
             AksiKeybind::MuatRig => &self.muat_rig,
+            AksiKeybind::ToggleGizmoTransform => &self.toggle_gizmo_transform,
         }
     }
 
@@ -417,6 +424,7 @@ impl PetaKeybind {
             AksiKeybind::SimpanRig => &mut self.simpan_rig,
             AksiKeybind::SimpanSebagai => &mut self.simpan_sebagai,
             AksiKeybind::MuatRig => &mut self.muat_rig,
+            AksiKeybind::ToggleGizmoTransform => &mut self.toggle_gizmo_transform,
         }
     }
 
@@ -502,6 +510,53 @@ mod tests {
         // Kombinasi kosong tetap menampilkan satu slot kosong di UI.
         assert_eq!(peta.muat_rig.jumlah_slot_tampil(), 1);
         assert_eq!(peta.simpan_rig.jumlah_slot_tampil(), 2);
+    }
+
+    #[test]
+    fn uji_keybind_bawaan_toggle_gizmo_adalah_q() {
+        let peta = PetaKeybind::default();
+        assert_eq!(peta.toggle_gizmo_transform.tombol_aktif(), vec![T::Q]);
+        assert_eq!(peta.toggle_gizmo_transform.ringkasan(), "Q");
+        assert!(peta.toggle_gizmo_transform.cocok(&[T::Q], &[T::Q]));
+        // Modifier ekstra tidak diminta → tidak memicu toggle.
+        assert!(!peta.toggle_gizmo_transform.cocok(&[T::Ctrl, T::Q], &[T::Q]));
+        // Tombol lain tidak memicu toggle.
+        assert!(!peta.toggle_gizmo_transform.cocok(&[T::W], &[T::W]));
+    }
+
+    #[test]
+    fn uji_toggle_gizmo_persisten_dan_kompatibel_settings_lama() {
+        let akar = std::env::temp_dir().join(format!(
+            "fikifow_uji_gizmo_keybind_{}_{}",
+            std::process::id(),
+            chrono::Local::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+
+        let mut pengaturan = PengaturanAplikasi::default();
+        pengaturan.keybinds.toggle_gizmo_transform = KeybindKombinasi::baru(vec![T::G]);
+        crate::preferensi::simpan_pengaturan(&akar, &pengaturan).expect("settings.json tersimpan");
+
+        let dimuat = crate::preferensi::muat_pengaturan(&akar);
+        assert_eq!(
+            dimuat.keybinds.toggle_gizmo_transform.tombol_aktif(),
+            vec![T::G],
+            "kombinasi ubahan user harus tersimpan"
+        );
+
+        // `settings.json` lama (tanpa field toggle_gizmo_transform) → default [ Q ].
+        std::fs::write(
+            crate::preferensi::jalur_settings(&akar),
+            r#"{"tema_aktif":"Dark","tampilkan_rulers":false,"tampilkan_sumbu_tengah":true,"port_mcp":7420}"#,
+        )
+        .unwrap();
+        let lama = crate::preferensi::muat_pengaturan(&akar);
+        assert_eq!(
+            lama.keybinds.toggle_gizmo_transform.tombol_aktif(),
+            vec![T::Q],
+            "settings.json lama harus otomatis mendapat default Q"
+        );
+
+        std::fs::remove_dir_all(&akar).ok();
     }
 
     #[test]

@@ -208,6 +208,13 @@ impl AplikasiAnimus {
             self.simpan_rig(proyek);
         } else if self.pengaturan.keybinds.muat_rig.cocok(&ditahan, &baru) {
             self.muat_rig(ctx, proyek);
+        } else if self
+            .pengaturan
+            .keybinds
+            .toggle_gizmo_transform
+            .cocok(&ditahan, &baru)
+        {
+            self.state_ui.tampilkan_gizmo_transform = !self.state_ui.tampilkan_gizmo_transform;
         }
     }
 }

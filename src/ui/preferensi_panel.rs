@@ -226,7 +226,7 @@ fn gambar_tab_keybind(
     for aksi in AksiKeybind::SEMUA {
         ui.horizontal(|ui| {
             ui.add_sized(
-                [66.0, 22.0],
+                [104.0, 22.0],
                 egui::Label::new(egui::RichText::new(format!("{} :", aksi.label())).strong()),
             );
 

@@ -1,5 +1,6 @@
 pub mod animasi;
 pub mod deformer;
+pub mod gizmo;
 pub mod hierarki;
 pub mod kompresi_gambar;
 pub mod mesh;
@@ -10,6 +11,7 @@ pub mod tulang;
 
 pub use animasi::*;
 pub use deformer::*;
+pub use gizmo::*;
 pub use hierarki::*;
 pub use mesh::*;
 pub use meshing::{bangun_auto_mesh, bangun_auto_mesh_dengan_mask};

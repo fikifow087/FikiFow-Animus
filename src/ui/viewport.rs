@@ -1,6 +1,7 @@
 use crate::model::{
-    hitung_bobot_vertex, hitung_fk_rantai, hitung_ik_dua_tulang, pilih_layer_di_titik,
-    ModeKinematika, NodeHierarki, ProyekAnimus, TipeNode,
+    hitung_bobot_vertex, hitung_fk_rantai, hitung_ik_dua_tulang, mode_di_titik,
+    pilih_layer_di_titik, posisi_lokal_ke_dunia, terapkan_drag_gizmo, DragGizmo, GeometriGizmo,
+    ModeDragGizmo, ModeKinematika, NodeHierarki, ProyekAnimus, TipeNode,
 };
 use crate::preferensi::{JenisTema, KonfigurasiTema, PengaturanAplikasi, PenyaringTampilan};
 use crate::ui::gl_renderer::{
@@ -26,6 +27,8 @@ pub struct StateViewport {
     pub titik_warp_sedang_diseret: Option<(String, usize)>,
     pub pin_spline_sedang_diseret: Option<(String, usize)>,
     pub bone_sedang_diseret: Option<String>,
+    /// Drag Universal Transform Gizmo yang sedang berjalan (`None` = tidak ada).
+    pub drag_gizmo: Option<DragGizmo>,
     /// Dirty flag: false saat ada layer yang belum ter-upload ke GPU.
     /// Setelah semua siap, kita skip traversal setiap frame → viewport tidak lag.
     pub semua_tekstur_siap: bool,
@@ -52,6 +55,7 @@ impl Default for StateViewport {
             titik_warp_sedang_diseret: None,
             pin_spline_sedang_diseret: None,
             bone_sedang_diseret: None,
+            drag_gizmo: None,
             semua_tekstur_siap: false,
             penyaring_terpasang: None,
             opasitas_terpasang: HashMap::new(),
@@ -193,6 +197,57 @@ pub fn gambar_viewport(
 
     let painter_kerja = ui.painter_at(rect_kerja);
 
+    // === Universal Transform Gizmo ===
+    // Input pointer dibaca sekali di sini agar gizmo, drag titik kontrol, dan
+    // Pixel-Accurate Layer Picking memakai state mouse frame yang sama.
+    let (primary_pressed, primary_down, pointer_pos) = ctx.input(|i| {
+        (
+            i.pointer.primary_pressed(),
+            i.pointer.primary_down(),
+            i.pointer.latest_pos(),
+        )
+    });
+    let info_gizmo = if state_ui.tampilkan_gizmo_transform {
+        info_gizmo_terpilih(proyek, state_vp, pusat_vp)
+    } else {
+        None
+    };
+    // Toggle (toolbar / keybind Q) yang mematikan gizmo juga membatalkan drag aktif,
+    // supaya transform tidak terus berubah saat mouse masih ditahan.
+    if !state_ui.tampilkan_gizmo_transform {
+        state_vp.drag_gizmo = None;
+    }
+    if !primary_down {
+        state_vp.drag_gizmo = None;
+    } else if primary_pressed {
+        // Handle gizmo diprioritaskan sebelum hit-test Warp/Spline/Bone & pixel picking.
+        state_vp.drag_gizmo = None;
+        if respon_vp.hovered() {
+            if let (Some(info), Some(pos_ptr)) = (info_gizmo.as_ref(), pointer_pos) {
+                if let Some(mode) = mode_di_titik(&info.geometri(), [pos_ptr.x, pos_ptr.y]) {
+                    let titik_dunia = state_vp.layar_ke_dunia(pusat_vp, pos_ptr);
+                    if let Some(node) = proyek.folder_character.cari_node(&info.id_node) {
+                        state_vp.drag_gizmo = Some(DragGizmo::baru(
+                            info.id_node.clone(),
+                            &node.transformasi,
+                            mode,
+                            titik_dunia,
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    // Selama tombol ditahan: hitung ulang transformasi dari kondisi awal drag.
+    if primary_down {
+        if let (Some(drag), Some(pos_ptr)) = (state_vp.drag_gizmo.clone(), pointer_pos) {
+            let titik_dunia = state_vp.layar_ke_dunia(pusat_vp, pos_ptr);
+            if let Some(node) = proyek.folder_character.cari_node_mut(&drag.id_node) {
+                terapkan_drag_gizmo(&mut node.transformasi, &drag, titik_dunia);
+            }
+        }
+    }
+
     // Gambar Canvas Artboard + Checkerboard transparan
     let w_kanvas = proyek.lebar_kanvas as f32 * state_vp.zoom;
     let h_kanvas = proyek.tinggi_kanvas as f32 * state_vp.zoom;
@@ -300,10 +355,7 @@ pub fn gambar_viewport(
         let mesh_opt = proyek.peta_mesh.get(&node.id_unik);
 
         let hitung_posisi_vertex = |v_pos: [f32; 2]| -> Pos2 {
-            let mut p = [
-                v_pos[0] * node.transformasi.skala[0] + node.transformasi.posisi[0],
-                v_pos[1] * node.transformasi.skala[1] + node.transformasi.posisi[1],
-            ];
+            let mut p = posisi_lokal_ke_dunia(node, v_pos);
             if let Some(sp) = spline_opt {
                 p = sp.deformasi_titik_spline(p);
             }
@@ -406,19 +458,20 @@ pub fn gambar_viewport(
                         }
                     }
                 } else {
-                    let pos_pusat = state_vp.dunia_ke_layar(pusat_vp, node.transformasi.posisi);
-                    let zoom_saat_ini = state_vp.zoom;
-                    let ukuran = Vec2::new(
-                        gambar.lebar as f32 * node.transformasi.skala[0] * zoom_saat_ini,
-                        gambar.tinggi as f32 * node.transformasi.skala[1] * zoom_saat_ini,
-                    );
-                    let r = Rect::from_center_size(pos_pusat, ukuran);
-                    cmd.vertices = vec![
-                        VertexKanvasGl { pos: [r.min.x, r.min.y], uv: [0.0, 0.0], color: color_gl },
-                        VertexKanvasGl { pos: [r.max.x, r.min.y], uv: [1.0, 0.0], color: color_gl },
-                        VertexKanvasGl { pos: [r.max.x, r.max.y], uv: [1.0, 1.0], color: color_gl },
-                        VertexKanvasGl { pos: [r.min.x, r.max.y], uv: [0.0, 1.0], color: color_gl },
-                    ];
+                    // Layer statis: quad 4 sudut yang ikut skala & rotasi mengelilingi pusat layer.
+                    cmd.vertices = sudut_quad_layer(gambar.lebar, gambar.tinggi)
+                        .iter()
+                        .zip([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]])
+                        .map(|(lokal, uv)| {
+                            let p = state_vp
+                                .dunia_ke_layar(pusat_vp, posisi_lokal_ke_dunia(node, *lokal));
+                            VertexKanvasGl {
+                                pos: [p.x, p.y],
+                                uv,
+                                color: color_gl,
+                            }
+                        })
+                        .collect();
                     cmd.indices = vec![0, 1, 2, 0, 2, 3];
                 }
 
@@ -489,19 +542,22 @@ pub fn gambar_viewport(
                         }
                         painter_kerja.add(egui::Shape::mesh(egui_mesh));
                     } else {
-                        let pos_pusat = state_vp.dunia_ke_layar(pusat_vp, node.transformasi.posisi);
-                        let zoom_saat_ini = state_vp.zoom;
-                        let ukuran = Vec2::new(
-                            gambar.lebar as f32 * node.transformasi.skala[0] * zoom_saat_ini,
-                            gambar.tinggi as f32 * node.transformasi.skala[1] * zoom_saat_ini,
-                        );
-                        let rect_layer = Rect::from_center_size(pos_pusat, ukuran);
-                        painter_kerja.image(
-                            tekstur.id(),
-                            rect_layer,
-                            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                            tint,
-                        );
+                        // Layer statis: quad bertekstur yang ikut rotasi layer.
+                        let mut egui_mesh = egui::Mesh::with_texture(tekstur.id());
+                        for (lokal, uv) in sudut_quad_layer(gambar.lebar, gambar.tinggi)
+                            .iter()
+                            .zip([[0.0f32, 0.0f32], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]])
+                        {
+                            egui_mesh.vertices.push(egui::epaint::Vertex {
+                                pos: state_vp
+                                    .dunia_ke_layar(pusat_vp, posisi_lokal_ke_dunia(node, *lokal)),
+                                uv: Pos2::new(uv[0], uv[1]),
+                                color: tint_premul,
+                            });
+                        }
+                        egui_mesh.add_triangle(0, 1, 2);
+                        egui_mesh.add_triangle(0, 2, 3);
+                        painter_kerja.add(egui::Shape::mesh(egui_mesh));
                     }
                 }
             }
@@ -579,10 +635,7 @@ pub fn gambar_viewport(
         let mesh_opt = proyek.peta_mesh.get(&node.id_unik);
 
         let hitung_posisi_vertex = |v_pos: [f32; 2]| -> Pos2 {
-            let mut p = [
-                v_pos[0] * node.transformasi.skala[0] + node.transformasi.posisi[0],
-                v_pos[1] * node.transformasi.skala[1] + node.transformasi.posisi[1],
-            ];
+            let mut p = posisi_lokal_ke_dunia(node, v_pos);
             if let Some(sp) = spline_opt {
                 p = sp.deformasi_titik_spline(p);
             }
@@ -703,14 +756,7 @@ pub fn gambar_viewport(
         }
     }
 
-    // Ambil input pointer langsung agar drag titik kontrol responsif seketika saat mouse ditekan
-    let (primary_pressed, primary_down, pointer_pos) = ctx.input(|i| {
-        (
-            i.pointer.primary_pressed(),
-            i.pointer.primary_down(),
-            i.pointer.latest_pos(),
-        )
-    });
+    // Input pointer sudah dibaca di awal frame (dipakai juga oleh Universal Transform Gizmo).
     let hover_pos_vp = respon_vp.hover_pos();
 
     if !primary_down {
@@ -720,6 +766,7 @@ pub fn gambar_viewport(
     } else if primary_pressed
         && respon_vp.hovered()
         && state_ui.alat_aktif == AlatViewport::Select
+        && state_vp.drag_gizmo.is_none()
     {
         if let Some(pos_ptr) = pointer_pos {
             let radius_klik = 18.0f32;
@@ -919,6 +966,15 @@ pub fn gambar_viewport(
         }
     }
 
+    // Universal Transform Gizmo digambar paling atas (di atas tekstur, wireframe,
+    // titik kontrol, dan garis bantu) dengan ukuran layar yang konstan.
+    if let Some(info) = saring_gizmo_aktif(
+        state_ui.tampilkan_gizmo_transform,
+        info_gizmo_terpilih(proyek, state_vp, pusat_vp),
+    ) {
+        gambar_gizmo_transform(&painter_kerja, &info, state_vp.drag_gizmo.as_ref());
+    }
+
     // Penggaris Piksel (Rulers) di sisi atas dan kiri Viewport
     if tampilkan_rulers {
         gambar_rulers(
@@ -958,6 +1014,66 @@ pub fn gambar_viewport(
                     {
                         state_vp.opasitas_kanvas_solid = (persen / 100.0).clamp(0.0, 1.0);
                     }
+                });
+            });
+        });
+
+    // Toolbar vertikal mengambang di bawah kontrol Canvas (dock slot tombol Viewport).
+    egui::Area::new(egui::Id::new("toolbar_vertikal_vp"))
+        .fixed_pos(Pos2::new(rect_kerja.min.x + 8.0, rect_kerja.min.y + 46.0))
+        .order(egui::Order::Foreground)
+        .show(ctx, |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                ui.vertical(|ui| {
+                    let aktif = state_ui.tampilkan_gizmo_transform;
+                    let latar = if aktif {
+                        ui.visuals().selection.bg_fill
+                    } else {
+                        ui.visuals().widgets.inactive.weak_bg_fill
+                    };
+                    let warna_ikon = if aktif {
+                        warna_ikon_kontras(latar)
+                    } else {
+                        ui.visuals().widgets.inactive.fg_stroke.color
+                    };
+                    let ringkasan = pengaturan.keybinds.toggle_gizmo_transform.ringkasan();
+                    let tooltip = if ringkasan.is_empty() {
+                        "Toggle Universal Transform Gizmo".to_string()
+                    } else {
+                        format!("Toggle Universal Transform Gizmo ({})", ringkasan)
+                    };
+
+                    let tombol = egui::Button::new("")
+                        .fill(latar)
+                        .min_size(Vec2::splat(28.0))
+                        .stroke(Stroke::new(
+                            1.0_f32,
+                            ui.visuals().widgets.noninteractive.bg_stroke.color,
+                        ));
+                    let respon = ui.add(tombol).on_hover_text(tooltip);
+                    if respon.clicked() {
+                        state_ui.tampilkan_gizmo_transform = !state_ui.tampilkan_gizmo_transform;
+                    }
+
+                    // Ikon gizmo: panah silang + cincin rotasi, digambar tajam lewat painter.
+                    let pusat_ikon = respon.rect.center();
+                    let painter_ikon = ui.painter();
+                    let tebal_ikon = Stroke::new(1.2_f32, warna_ikon);
+                    painter_ikon.circle_stroke(pusat_ikon, 7.5, tebal_ikon);
+                    painter_ikon.line_segment(
+                        [
+                            Pos2::new(pusat_ikon.x - 12.0, pusat_ikon.y),
+                            Pos2::new(pusat_ikon.x + 12.0, pusat_ikon.y),
+                        ],
+                        tebal_ikon,
+                    );
+                    painter_ikon.line_segment(
+                        [
+                            Pos2::new(pusat_ikon.x, pusat_ikon.y - 12.0),
+                            Pos2::new(pusat_ikon.x, pusat_ikon.y + 12.0),
+                        ],
+                        tebal_ikon,
+                    );
                 });
             });
         });
@@ -1015,6 +1131,115 @@ fn gambar_toggle_guide(
 
 fn state_ui_terpilih(proyek: &ProyekAnimus, id: &str) -> bool {
     proyek.id_terpilih.as_deref() == Some(id)
+}
+
+/// Node terpilih yang bisa dipindah/diputar lewat Universal Transform Gizmo.
+struct InfoGizmo {
+    id_node: String,
+    pusat_layar: Pos2,
+    rotasi_derajat: f32,
+}
+
+impl InfoGizmo {
+    fn geometri(&self) -> GeometriGizmo {
+        GeometriGizmo::dari_pusat([self.pusat_layar.x, self.pusat_layar.y])
+    }
+}
+
+fn info_gizmo_terpilih(
+    proyek: &ProyekAnimus,
+    state_vp: &StateViewport,
+    pusat_vp: Pos2,
+) -> Option<InfoGizmo> {
+    let id = proyek.id_terpilih.as_ref()?;
+    let node = proyek.folder_character.cari_node(id)?;
+    if !node.terlihat || !matches!(node.tipe, TipeNode::RasterLayer | TipeNode::Group) {
+        return None;
+    }
+    Some(InfoGizmo {
+        id_node: node.id_unik.clone(),
+        pusat_layar: state_vp.dunia_ke_layar(pusat_vp, node.transformasi.posisi),
+        rotasi_derajat: node.transformasi.rotasi_derajat,
+    })
+}
+
+/// Empat sudut lokal layer (piksel, relatif titik pusat) untuk quad statis.
+/// Urutan: kiri-atas, kanan-atas, kanan-bawah, kiri-bawah (cocok dengan UV 0..1).
+fn sudut_quad_layer(lebar: u32, tinggi: u32) -> [[f32; 2]; 4] {
+    let setengah = [lebar as f32 * 0.5, tinggi as f32 * 0.5];
+    [
+        [-setengah[0], -setengah[1]],
+        [setengah[0], -setengah[1]],
+        [setengah[0], setengah[1]],
+        [-setengah[0], setengah[1]],
+    ]
+}
+
+fn gambar_gizmo_transform(painter: &egui::Painter, info: &InfoGizmo, drag: Option<&DragGizmo>) {
+    let geometri = info.geometri();
+    let pusat = info.pusat_layar;
+    let sedang_putar = drag.map_or(false, |d| d.mode == ModeDragGizmo::PutarRotasi);
+    let warna_x = Color32::from_rgb(232, 72, 72);
+    let warna_y = Color32::from_rgb(86, 200, 110);
+    let warna_rotasi = if sedang_putar {
+        Color32::from_rgb(130, 225, 255)
+    } else {
+        Color32::from_rgb(70, 180, 255)
+    };
+
+    // Cincin rotasi
+    painter.circle_stroke(
+        pusat,
+        geometri.radius_cincin,
+        Stroke::new(if sedang_putar { 2.5_f32 } else { 1.6_f32 }, warna_rotasi),
+    );
+
+    // Sumbu X (merah, ke kanan) & sumbu Y (hijau, ke atas)
+    let ujung_x = geometri.ujung_x();
+    let ujung_y = geometri.ujung_y();
+    gambar_panah_gizmo(painter, pusat, Pos2::new(ujung_x[0], ujung_x[1]), warna_x);
+    gambar_panah_gizmo(painter, pusat, Pos2::new(ujung_y[0], ujung_y[1]), warna_y);
+
+    // Handle pusat (geser bebas XY)
+    let kotak = Rect::from_center_size(pusat, Vec2::splat(9.0));
+    painter.rect_filled(kotak, 1.5, Color32::from_rgb(255, 214, 90));
+    painter.rect_stroke(kotak, 1.5, Stroke::new(1.0_f32, Color32::WHITE));
+
+    // Label sudut kecil saat sedang memutar.
+    if sedang_putar {
+        painter.text(
+            Pos2::new(pusat.x + 8.0, pusat.y + geometri.radius_cincin + 14.0),
+            egui::Align2::LEFT_CENTER,
+            format!("{:.1}°", info.rotasi_derajat),
+            egui::FontId::monospace(11.0),
+            warna_rotasi,
+        );
+    }
+}
+
+fn gambar_panah_gizmo(painter: &egui::Painter, dari: Pos2, ke: Pos2, warna: Color32) {
+    painter.line_segment([dari, ke], Stroke::new(2.0_f32, warna));
+    let arah = (ke - dari).normalized();
+    let tegak = Vec2::new(-arah.y, arah.x);
+    let ujung_belakang = ke - arah * 9.0;
+    painter.line_segment(
+        [ke, ujung_belakang + tegak * 4.5],
+        Stroke::new(2.0_f32, warna),
+    );
+    painter.line_segment(
+        [ke, ujung_belakang - tegak * 4.5],
+        Stroke::new(2.0_f32, warna),
+    );
+}
+
+/// Warna ikon yang tetap terbaca di atas latar tombol aktif.
+fn warna_ikon_kontras(latar: Color32) -> Color32 {
+    let kecerahan = latar.r() as f32 * 0.299 + latar.g() as f32 * 0.587 + latar.b() as f32 * 0.114;
+    if kecerahan > 150.0 {
+        Color32::from_rgb(24, 26, 30)
+    } else {
+        Color32::WHITE
+    }
 }
 
 fn unggah_tekstur_layer(
@@ -1182,5 +1407,44 @@ fn gambar_rulers(
                 Stroke::new(1.0, garis_ruler),
             );
         }
+    }
+}
+
+/// Menyaring info gizmo dengan state toggle user.
+///
+/// Gizmo hanya boleh digambar bila fitur aktif **dan** ada node yang bisa
+/// ditransform. Tanpa saringan ini, mematikan gizmo lewat toolbar atau keybind Q
+/// tidak berpengaruh ke Viewport karena node-nya masih terpilih.
+fn saring_gizmo_aktif(aktif: bool, info: Option<InfoGizmo>) -> Option<InfoGizmo> {
+    if aktif {
+        info
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn info_contoh() -> InfoGizmo {
+        InfoGizmo {
+            id_node: "layer_uji".to_string(),
+            pusat_layar: Pos2::new(120.0, 90.0),
+            rotasi_derajat: 0.0,
+        }
+    }
+
+    #[test]
+    fn uji_gizmo_hilang_saat_toggle_dimatikan() {
+        // Node tetap terpilih, tetapi toggle dimatikan (toolbar / Q) → tidak digambar.
+        assert!(
+            saring_gizmo_aktif(false, Some(info_contoh())).is_none(),
+            "gizmo harus hilang saat toggle dimatikan meski node masih terpilih"
+        );
+        // Dinyalakan lagi (Q kedua kali) → muncul kembali.
+        assert!(saring_gizmo_aktif(true, Some(info_contoh())).is_some());
+        // Tidak ada node terpilih → tidak ada gizmo meski toggle aktif.
+        assert!(saring_gizmo_aktif(true, None).is_none());
     }
 }
