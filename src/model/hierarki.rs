@@ -139,7 +139,10 @@ pub struct NodeHierarki {
     /// Daftar ID layer masker untuk Clipping Mask multi-target.
     pub daftar_clipping_mask: Vec<String>,
     /// Data gambar opsional (untuk RasterLayer).
-    #[serde(skip)]
+    /// `default` agar file simpanan lama yang tidak membawa field ini tetap dapat dimuat
+    /// (Nilai default-nya `None`); `skip_serializing_if` agar field hanya ditulis ke JSON
+    /// saat image (`Some`) tersedia — dipakai untuk menyimpan & memulihkan piksel layer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_gambar: Option<DataGambarLayer>,
 }
 

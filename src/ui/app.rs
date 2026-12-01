@@ -171,12 +171,15 @@ impl eframe::App for AplikasiAnimus {
                             {
                                 match proyek.muat_rig_dari_file(&p) {
                                     Ok(_) => {
-                                        self.state_vp.tekstur_cache.clear();
+                                        // Reset dirty flag tekstur (cache GPU + `semua_tekstur_siap`) lalu
+                                        // minta repaint, supaya layer terbaru dari file ikut di-upload & dirender.
+                                        self.state_ui.perlu_reset_cache_tekstur = true;
                                         self.state_ui
                                             .tambah_log("LOAD", format!("Loaded Rig from {:?}", p));
                                     }
                                     Err(e) => self.state_ui.tambah_log("ERROR", e),
                                 }
+                                ctx.request_repaint();
                             }
                             ui.close_menu();
                         }
