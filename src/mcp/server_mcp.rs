@@ -1,13 +1,23 @@
 use crate::model::{
-    bangun_auto_mesh, validasi_nama_unik, ParameterAutoMesh, ProyekAnimus, TipeInterpolasi,
-    TrackAnimasi,
+    bangun_auto_mesh, validasi_nama_unik, NodeHierarki, ParameterAutoMesh, ProyekAnimus, TipeNode,
+    TipeInterpolasi, TrackAnimasi,
 };
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
-use std::net::TcpListener;
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+/// Port TCP server MCP di GUI Animus (indikator "MCP :7420" di toolbar).
+const PORT_MCP_GUI: u16 = 7420;
+
+/// Membungkus pesan tool MCP sesuai skema `tools/call` result.
+fn hasil_teks(pesan: impl Into<String>) -> Value {
+    json!({ "content": [{ "type": "text", "text": pesan.into() }] })
+}
 
 /// Memproses satu permintaan JSON-RPC 2.0 MCP terhadap `ProyekAnimus`.
+/// Mengembalikan `Value::Null` untuk notifikasi (tanpa `id`) yang tidak boleh dibalas.
 pub fn proses_permintaan_mcp(proyek: &mut ProyekAnimus, baris_json: &str) -> Value {
     let req: Value = match serde_json::from_str(baris_json) {
         Ok(v) => v,
@@ -24,15 +34,25 @@ pub fn proses_permintaan_mcp(proyek: &mut ProyekAnimus, baris_json: &str) -> Val
     let metode = req.get("method").and_then(|m| m.as_str()).unwrap_or("");
     let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
 
+    // Notifikasi MCP (mis. notifications/initialized) tidak memiliki id dan tidak dijawab.
+    // Membalasnya akan merusak handshake klien seperti OpenCode.
+    if req.get("id").is_none() && metode.starts_with("notifications/") {
+        return Value::Null;
+    }
+
     let hasil = match metode {
         "initialize" => Ok(json!({
             "protocolVersion": "2024-11-05",
-            "capabilities": { "tools": {} },
+            "capabilities": { "tools": { "listChanged": false } },
             "serverInfo": {
                 "name": "fikifow-animus-mcp",
                 "version": "0.1.0"
-            }
+            },
+            "instructions": "FIKIFOW Animus MCP. Tools operate on the live editor at 127.0.0.1:7420 when it is running, otherwise on a local scratch project. Call get_hierarchy first to discover valid layer IDs before mutating them."
         })),
+        "ping" => Ok(json!({})),
+        "resources/list" => Ok(json!({ "resources": [] })),
+        "prompts/list" => Ok(json!({ "prompts": [] })),
         "tools/list" => Ok(json!({
             "tools": [
                 {
@@ -114,6 +134,48 @@ pub fn proses_permintaan_mcp(proyek: &mut ProyekAnimus, baris_json: &str) -> Val
                             "value": { "type": "number" }
                         },
                         "required": ["target_id", "property", "frame", "value"]
+                    }
+                },
+                {
+                    "name": "create_folder",
+                    "description": "Create a new Group folder inside the Character root folder.",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": { "name": { "type": "string" } },
+                        "required": ["name"]
+                    }
+                },
+                {
+                    "name": "set_layer_visibility",
+                    "description": "Show or hide any node by its unique ID.",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "target_id": { "type": "string" },
+                            "visible": { "type": "boolean" }
+                        },
+                        "required": ["target_id", "visible"]
+                    }
+                },
+                {
+                    "name": "set_folder_open",
+                    "description": "Expand or collapse a folder in the Hierarchy.",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "target_id": { "type": "string" },
+                            "open": { "type": "boolean" }
+                        },
+                        "required": ["target_id", "open"]
+                    }
+                },
+                {
+                    "name": "delete_node",
+                    "description": "Delete a node (and its children) from the Hierarchy by ID.",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": { "target_id": { "type": "string" } },
+                        "required": ["target_id"]
                     }
                 }
             ]
@@ -283,11 +345,98 @@ fn eksekusi_tool_mcp(
                 "content": [{ "type": "text", "text": format!("Keyframe set: {}.{} @ frame {} = {}", target, prop, frame, value) }]
             }))
         }
+        "create_folder" => {
+            let nama = args
+                .get("name")
+                .and_then(|v| v.as_str())
+                .ok_or((-32602, "Missing name".to_string()))?;
+            let id_terpakai = proyek.kumpulkan_semua_id();
+            if !validasi_nama_unik(nama, &id_terpakai) {
+                return Err((-32602, format!("Folder name '{}' is empty or already used", nama)));
+            }
+            let mut node = NodeHierarki::buat_node_baru(nama.to_string(), TipeNode::Group);
+            // Konsisten dengan import PSD: folder baru mulai tertutup.
+            node.terbuka_di_ui = false;
+            proyek.folder_character.daftar_anak.insert(0, node);
+            Ok(hasil_teks(format!("Created folder '{}' in Character", nama)))
+        }
+        "set_layer_visibility" => {
+            let target = args
+                .get("target_id")
+                .and_then(|v| v.as_str())
+                .ok_or((-32602, "Missing target_id".to_string()))?;
+            let visible = args
+                .get("visible")
+                .and_then(|v| v.as_bool())
+                .ok_or((-32602, "Missing visible".to_string()))?;
+            let node = proyek
+                .cari_node_mut(target)
+                .ok_or((-32602, format!("Node '{}' not found", target)))?;
+            node.terlihat = visible;
+            Ok(hasil_teks(format!(
+                "Visibility of '{}' set to {}",
+                target, visible
+            )))
+        }
+        "set_folder_open" => {
+            let target = args
+                .get("target_id")
+                .and_then(|v| v.as_str())
+                .ok_or((-32602, "Missing target_id".to_string()))?;
+            let open = args
+                .get("open")
+                .and_then(|v| v.as_bool())
+                .ok_or((-32602, "Missing open".to_string()))?;
+            let node = proyek
+                .cari_node_mut(target)
+                .ok_or((-32602, format!("Node '{}' not found", target)))?;
+            if !matches!(node.tipe, TipeNode::Group | TipeNode::FolderRoot(_)) {
+                return Err((-32602, format!("Node '{}' is not a folder", target)));
+            }
+            node.terbuka_di_ui = open;
+            Ok(hasil_teks(format!(
+                "Folder '{}' {}",
+                target,
+                if open { "expanded" } else { "collapsed" }
+            )))
+        }
+        "delete_node" => {
+            let target = args
+                .get("target_id")
+                .and_then(|v| v.as_str())
+                .ok_or((-32602, "Missing target_id".to_string()))?;
+            proyek.hapus_node_hierarki(target);
+            Ok(hasil_teks(format!("Deleted node '{}'", target)))
+        }
         _ => Err((-32601, format!("Unknown tool: {}", nama_tool))),
     }
 }
 
+/// Meneruskan satu permintaan ke GUI Animus yang sedang berjalan (MCP :7420).
+/// Mengembalikan `None` bila GUI tidak aktif atau tidak merespons.
+fn teruskan_ke_gui(baris: &str) -> Option<String> {
+    let alamat: SocketAddr = format!("127.0.0.1:{}", PORT_MCP_GUI).parse().ok()?;
+    let mut aliran = TcpStream::connect_timeout(&alamat, Duration::from_millis(400)).ok()?;
+    aliran.set_read_timeout(Some(Duration::from_secs(30))).ok()?;
+    aliran.set_write_timeout(Some(Duration::from_secs(5))).ok()?;
+    writeln!(aliran, "{}", baris).ok()?;
+
+    let mut pembaca = BufReader::new(aliran);
+    let mut respon = String::new();
+    if pembaca.read_line(&mut respon).ok()? == 0 {
+        return None;
+    }
+    let respon = respon.trim().to_string();
+    if respon.is_empty() {
+        None
+    } else {
+        Some(respon)
+    }
+}
+
 /// Menjalankan server MCP JSON-RPC 2.0 via stdio (untuk pemanggilan CLI `--mcp`).
+/// Permintaan diteruskan ke GUI yang aktif agar tool bekerja pada proyek live;
+/// bila GUI belum berjalan, diproses lokal pada proyek sementara.
 pub fn jalankan_mcp_stdio(proyek_bersama: Arc<Mutex<ProyekAnimus>>) {
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout();
@@ -295,12 +444,21 @@ pub fn jalankan_mcp_stdio(proyek_bersama: Arc<Mutex<ProyekAnimus>>) {
         if baris.trim().is_empty() {
             continue;
         }
+
+        if let Some(respon) = teruskan_ke_gui(&baris) {
+            let _ = writeln!(stdout, "{}", respon);
+            let _ = stdout.flush();
+            continue;
+        }
+
         let respon = {
             let mut guard = proyek_bersama.lock().unwrap();
             proses_permintaan_mcp(&mut guard, &baris)
         };
-        let _ = writeln!(stdout, "{}", respon);
-        let _ = stdout.flush();
+        if !respon.is_null() {
+            let _ = writeln!(stdout, "{}", respon);
+            let _ = stdout.flush();
+        }
     }
 }
 
@@ -322,11 +480,104 @@ pub fn mulai_listener_mcp_tcp(proyek_bersama: Arc<Mutex<ProyekAnimus>>, port: u1
                             let mut guard = proyek_klon.lock().unwrap();
                             proses_permintaan_mcp(&mut guard, &baris)
                         };
-                        let _ = writeln!(writer, "{}", respon);
-                        let _ = writer.flush();
+                        if !respon.is_null() {
+                            let _ = writeln!(writer, "{}", respon);
+                            let _ = writer.flush();
+                        }
                     }
                 });
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::proses_permintaan_mcp;
+    use crate::model::{NodeHierarki, ProyekAnimus, TipeNode};
+
+    fn proyek_uji() -> ProyekAnimus {
+        let mut proyek = ProyekAnimus::baru("MCP Update Test");
+        proyek
+            .folder_character
+            .daftar_anak
+            .push(NodeHierarki::buat_node_baru("Body".to_string(), TipeNode::RasterLayer));
+        proyek
+    }
+
+    #[test]
+    fn notifikasi_tanpa_id_tidak_dijawab() {
+        let mut proyek = proyek_uji();
+        let respon = proses_permintaan_mcp(
+            &mut proyek,
+            r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        );
+        assert!(respon.is_null(), "notifikasi tidak boleh dikirim balasan");
+    }
+
+    #[test]
+    fn ping_dan_daftar_tool_lengkap() {
+        let mut proyek = proyek_uji();
+        let ping = proses_permintaan_mcp(&mut proyek, r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#);
+        assert!(ping["result"].is_object());
+
+        let daftar = proses_permintaan_mcp(
+            &mut proyek,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
+        );
+        let nama: Vec<&str> = daftar["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        for tool in ["get_hierarchy", "create_folder", "set_layer_visibility", "set_folder_open", "delete_node"] {
+            assert!(nama.contains(&tool), "tool {} harus terdaftar", tool);
+        }
+    }
+
+    #[test]
+    fn tool_hierarki_baru_bekerja() {
+        let mut proyek = proyek_uji();
+
+        let folder = proses_permintaan_mcp(
+            &mut proyek,
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"create_folder","arguments":{"name":"Model"}}}"#,
+        );
+        assert!(folder["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Model"));
+        assert!(!proyek.folder_character.daftar_anak[0].terbuka_di_ui);
+
+        let buka = proses_permintaan_mcp(
+            &mut proyek,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"set_folder_open","arguments":{"target_id":"Model","open":true}}}"#,
+        );
+        assert!(buka["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("expanded"));
+        assert!(proyek.folder_character.daftar_anak[0].terbuka_di_ui);
+
+        let sembunyi = proses_permintaan_mcp(
+            &mut proyek,
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"set_layer_visibility","arguments":{"target_id":"Body","visible":false}}}"#,
+        );
+        assert!(sembunyi["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("false"));
+        assert!(!proyek.folder_character.daftar_anak[1].terlihat);
+
+        let hapus = proses_permintaan_mcp(
+            &mut proyek,
+            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"delete_node","arguments":{"target_id":"Model"}}}"#,
+        );
+        assert!(hapus["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Deleted"));
+        assert!(!proyek.folder_character.cari_node("Model").is_some());
+    }
 }
