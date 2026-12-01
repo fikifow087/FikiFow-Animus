@@ -39,7 +39,13 @@ cargo +stable-x86_64-pc-windows-gnu build --release
 - `src/model/`
   - `proyek.rs` — `ProyekAnimus`, penyimpanan/lookup node, state awal (`Original State`), bone, deformer.
   - `hierarki.rs` — `NodeHierarki`, `TipeNode`, `KategoriRoot`, validasi ID unik.
-  - `mesh.rs` — `DataMesh`, `VertexMesh`, `SegitigaMesh`, `bangun_auto_mesh()` (pakai `delaunator`).
+  - `mesh.rs` — **data-only**: `ParameterAutoMesh`, `DataMesh`, `VertexMesh`, `SegitigaMesh` (+ serde). Tidak boleh berisi algoritma meshing.
+  - `meshing/` — **seluruh kalkulasi & algoritma Auto Mesh** (titik improvisasi utama, terpisah agar mudah diedit):
+    - `meshing/mod.rs` — entry point `bangun_auto_mesh()` / `bangun_auto_mesh_dengan_mask()` + urutan pipeline 5 tahap.
+    - `meshing/kontur.rs` — tracing siluet alpha (`MaskAlfa`): ambang alpha, dilasi elips `Outline Expand`, Marching Squares, perangkaian loop.
+    - `meshing/interior.rs` — kisi heksagonal titik interior (`Mesh Density`, `Mesh Neatness`); konstanta pola ada di atas file.
+    - `meshing/triangulasi.rs` — Delaunay (`delaunator`) + buang segitiga di luar kontur + Laplacian smoothing.
+    - `meshing/geometri.rs` — primitif 2D: kontur persegi, resampling arc-length, point-in-polygon, jarak ke tepi, penghalusan polygon.
   - `tulang.rs` — `DataBone`, solver FK rantai & IK 2-tulang (`hitung_fk_rantai`, `hitung_ik_dua_tulang`).
   - `deformer.rs` — `DataWarpDeformer` (2D Grid Cage FFD bilinear) & `DataSplineDeformer`.
   - `animasi.rs` — Dopesheet, keyframe, timeline playback.
@@ -69,7 +75,10 @@ Jangan sampai regresi pada poin-poin berikut:
    - `StateViewport.semua_tekstur_siap` bertindak sebagai *dirty flag* agar traversal node tidak dijalankan setiap frame saat pan/drag. Flag ini di-reset via `StateAntarmuka.perlu_reset_cache_tekstur = true` setelah impor PSD baru selesai.
 3. **Warp / Spline Textured Deformation (`src/ui/viewport.rs`)**:
    - Layer yang memiliki Mesh (`peta_mesh`) atau terikat ke Warp/Spline Deformer **harus** dirender sebagai `egui::Mesh` bertekstur (`painter_kerja.add(egui::Shape::mesh(...))`), bukan `painter_kerja.image(...)`, agar gambar ikut melengkung bersama wireframe.
-4. **Drag Titik Kontrol Responsif (`src/ui/viewport.rs`)**:
+4. **Pemisahan Algoritma Meshing (`src/model/meshing/`)**:
+   - Algoritma generate mesh **tidak boleh** ditaruh di `src/model/mesh.rs` (itu model data/serde saja). Tambah atau ubah perilaku meshing di submodul `meshing/` yang sesuai, lalu daftarkan tahapnya di `meshing/mod.rs`.
+   - Submodul `meshing` bekerja pada `[f32; 2]`/indeks, bukan `VertexMesh`, agar algoritma bisa diganti tanpa mengubah format `.animus_rig`.
+5. **Drag Titik Kontrol Responsif (`src/ui/viewport.rs`)**:
    - Gunakan `primary_pressed()` + radius `18 px` (pilih kandidat terdekat) + update selama `primary_down()` memakai `latest_pos()`, bukan `drag_started_by` / `respon_vp.dragged()`.
 
 ---
