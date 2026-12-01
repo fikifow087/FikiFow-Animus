@@ -21,6 +21,8 @@ pub struct StateViewport {
     pub renderer_gl: Option<Arc<Mutex<RendererKanvasGl>>>,
     pub pakai_wgpu_kanvas: bool,
     pub tekstur_gl_siap: HashSet<String>,
+    /// Cache tekstur checkerboard 2x2 (tiled) agar tidak menggambar ribuan rect tiap frame.
+    pub tekstur_checker: Option<(egui::TextureHandle, Color32, Color32)>,
     pub titik_warp_sedang_diseret: Option<(String, usize)>,
     pub pin_spline_sedang_diseret: Option<(String, usize)>,
     pub bone_sedang_diseret: Option<String>,
@@ -46,6 +48,7 @@ impl Default for StateViewport {
             renderer_gl: None,
             pakai_wgpu_kanvas: false,
             tekstur_gl_siap: HashSet::new(),
+            tekstur_checker: None,
             titik_warp_sedang_diseret: None,
             pin_spline_sedang_diseret: None,
             bone_sedang_diseret: None,
@@ -198,6 +201,8 @@ pub fn gambar_viewport(
     let rect_kanvas = Rect::from_min_size(min_kanvas, Vec2::new(w_kanvas, h_kanvas));
 
     gambar_checkerboard(
+        ctx,
+        state_vp,
         &painter_kerja,
         rect_kanvas,
         16.0 * state_vp.zoom.clamp(0.4, 2.0),
@@ -1060,33 +1065,56 @@ fn kumpulkan_layer_render<'a>(
 }
 
 fn gambar_checkerboard(
+    ctx: &egui::Context,
+    state_vp: &mut StateViewport,
     painter: &egui::Painter,
     rect: Rect,
     ukuran_kotak: f32,
     palet: &PaletViewport,
 ) {
-    let step = ukuran_kotak.max(8.0);
-    let mut y = rect.min.y;
-    let mut baris = 0usize;
-    while y < rect.max.y {
-        let mut x = rect.min.x;
-        let mut kolom = 0usize;
-        while x < rect.max.x {
-            let warna = if (baris + kolom) % 2 == 0 {
-                palet.checker_terang
-            } else {
-                palet.checker_gelap
-            };
-            let cell = Rect::from_min_max(
-                Pos2::new(x, y),
-                Pos2::new((x + step).min(rect.max.x), (y + step).min(rect.max.y)),
-            );
-            painter.rect_filled(cell, 0.0, warna);
-            x += step;
-            kolom += 1;
-        }
-        y += step;
-        baris += 1;
+    let rect_tampil = rect.intersect(painter.clip_rect());
+    if rect_tampil.width() <= 0.0 || rect_tampil.height() <= 0.0 {
+        return;
+    }
+
+    let perlu_buat = match state_vp.tekstur_checker {
+        Some((_, t, g)) => t != palet.checker_terang || g != palet.checker_gelap,
+        None => true,
+    };
+    if perlu_buat {
+        let img = egui::ColorImage {
+            size: [2, 2],
+            pixels: vec![
+                palet.checker_terang,
+                palet.checker_gelap,
+                palet.checker_gelap,
+                palet.checker_terang,
+            ],
+        };
+        let opts = egui::TextureOptions {
+            magnification: egui::TextureFilter::Nearest,
+            minification: egui::TextureFilter::Nearest,
+            wrap_mode: egui::TextureWrapMode::Repeat,
+            ..Default::default()
+        };
+        let handle = ctx.load_texture("checkerboard_2x2", img, opts);
+        state_vp.tekstur_checker = Some((handle, palet.checker_terang, palet.checker_gelap));
+    }
+
+    if let Some((ref handle, _, _)) = state_vp.tekstur_checker {
+        let periode = ukuran_kotak.max(8.0) * 2.0;
+        let u0 = (rect_tampil.min.x - rect.min.x) / periode;
+        let v0 = (rect_tampil.min.y - rect.min.y) / periode;
+        let u1 = (rect_tampil.max.x - rect.min.x) / periode;
+        let v1 = (rect_tampil.max.y - rect.min.y) / periode;
+
+        let mut mesh = egui::Mesh::with_texture(handle.id());
+        mesh.add_rect_with_uv(
+            rect_tampil,
+            Rect::from_min_max(Pos2::new(u0, v0), Pos2::new(u1, v1)),
+            Color32::WHITE,
+        );
+        painter.add(egui::Shape::mesh(mesh));
     }
 }
 
