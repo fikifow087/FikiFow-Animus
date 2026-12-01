@@ -153,9 +153,12 @@ fn potong_trim_dan_skala_rgba(
     let mut max_x = 0u32;
     let mut max_y = 0u32;
 
-    for y in atas..bawah {
+    // Catatan: bound layer di crate `psd` 0.3.5 bersifat INKLUSIF (`layer_right` = piksel terakhir,
+    // width = right - left + 1). Jadi iterasi harus memakai range inklusif (`..=`), bukan `..`,
+    // supaya piksel terakhir layer tidak hilang dari bounding box auto-trim.
+    for y in atas..=bawah {
         let awal_baris = (y as usize) * stride_sumber;
-        for x in kiri..kanan {
+        for x in kiri..=kanan {
             let idx_alpha = awal_baris + (x as usize) * 4 + 3;
             if idx_alpha < rgba_penuh.len() && rgba_penuh[idx_alpha] > 0 {
                 if x < min_x {
@@ -309,8 +312,9 @@ pub fn parse_file_psd(
         let atas = layer.layer_top().max(0) as u32;
         let kanan = layer.layer_right().max(0).min(lebar_kanvas as i32) as u32;
         let bawah = layer.layer_bottom().max(0).min(tinggi_kanvas as i32) as u32;
-        let lebar_bounds = kanan.saturating_sub(kiri);
-        let tinggi_bounds = bawah.saturating_sub(atas);
+        // Bound PSD inklusif: lebar/tinggi = right - left + 1 (piksel terakhir termasuk).
+        let lebar_bounds = if kanan >= kiri { kanan - kiri + 1 } else { 0 };
+        let tinggi_bounds = if bawah >= atas { bawah - atas + 1 } else { 0 };
 
         let mut pusat_x = (kiri as f32 + lebar_bounds as f32 * 0.5) - (lebar_kanvas as f32 * 0.5);
         let mut pusat_y = (atas as f32 + tinggi_bounds as f32 * 0.5) - (tinggi_kanvas as f32 * 0.5);
@@ -534,5 +538,69 @@ mod tests {
         // Texel lain menyalin piksel tengah bloknya, bukan hasil rata-rata.
         assert_eq!(texel(0), [200, 100, 50, 255]);
         assert_eq!(texel(500), [200, 100, 50, 255]);
+    }
+
+    #[test]
+    fn uji_auto_trim_tanpa_lebih_dari_kiri_atau_bawah() {
+        // Regresi Bug Seam 1px Head R / Head L: bound layer PSD bersifat INKLUSIF
+        // (`layer_right` = piksel terakhir, width = right - left + 1).
+        // Layer dengan konten x = 2000..=3999 (piksel terakhir = 3999) & tinggi = 1200 px
+        // (di atas BATAS_MAKS_TEKSTUR_PX 1024 → turut downscale).
+        let lebar_kanvas = 4000u32;
+        let tinggi_kanvas = 1200u32;
+        let mut buf = vec![0u8; (lebar_kanvas * tinggi_kanvas * 4) as usize];
+        for y in 0..tinggi_kanvas as usize {
+            let awal_baris = y * (lebar_kanvas as usize * 4);
+            for x in 2000u32..=3999 {
+                let i = awal_baris + (x as usize) * 4;
+                buf[i..i + 4].copy_from_slice(&[200, 100, 50, 255]);
+            }
+        }
+
+        // `kanan`/`bawah` diberikan inklusif (piksel terakhir layer).
+        let (tx, ty, tw, th, lebar_tex, tinggi_tex, _piksel) =
+            potong_trim_dan_skala_rgba(&buf, lebar_kanvas, 2000, 0, 3999, 1199)
+                .expect("buffer harus lolos trim");
+
+        // Bounding box harus mencakup seluruh konten, termasuk piksel terakhir (3999).
+        assert_eq!((tx, ty, tw, th), (2000, 0, 2000, 1200));
+        // Tinggi 1200 > BATAS_MAKS_TEKSTUR_PX (1024) → downscale integer: langkah = 2 → 1000x600.
+        assert_eq!((lebar_tex, tinggi_tex), (1000, 600));
+    }
+
+    #[test]
+    fn uji_dua_layer_bersebelahan_tepat_tidak_ada_celah() {
+        // Regresi Bug Seam 1px: dua layer PSD yang saling menempel di batas (Head R / Head L)
+        // harus menghasilkan bounding box yang berdekatan tanpa celah setelah auto-trim & downscale.
+        let lebar_kanvas = 4000u32;
+        let tinggi_kanvas = 1000u32;
+        let mut buf = vec![0u8; (lebar_kanvas * tinggi_kanvas * 4) as usize];
+        // Head L: x = 0..=1999 (membawa tepi kiri kanvas, tidak termasuk seam).
+        // Head R: x = 2000..=3999 (membawa tepi kanan kanvas, tidak termasuk seam).
+        for y in 0..tinggi_kanvas as usize {
+            let awal_baris = y * (lebar_kanvas as usize * 4);
+            for x in 0u32..=1999 {
+                let i = awal_baris + (x as usize) * 4;
+                buf[i..i + 4].copy_from_slice(&[90, 90, 200, 255]);
+            }
+            for x in 2000u32..=3999 {
+                let i = awal_baris + (x as usize) * 4;
+                buf[i..i + 4].copy_from_slice(&[200, 90, 90, 255]);
+            }
+        }
+
+        let (tx_l, ty_l, tw_l, th_l, _lw_l, _th_l, _p_l) = potong_trim_dan_skala_rgba(
+            &buf, lebar_kanvas, 0, 0, 1999, 999,
+        )
+        .expect("Head L harus lolos trim");
+        let (tx_r, ty_r, _tw_r, th_r, _lw_r, _th_r, _p_r) =
+            potong_trim_dan_skala_rgba(&buf, lebar_kanvas, 2000, 0, 3999, 999)
+                .expect("Head R harus lolos trim");
+
+        // Kedua layer hasil trim harus berdekatan persis tanpa celah:
+        // Head L (kiri) : right edge = tx_l + tw_l ; Head R (kanan) : left edge = tx_r.
+        assert_eq!(tx_l + tw_l, tx_r, "Head L dan Head R harus bersebelahan tanpa celah");
+        assert_eq!((ty_l, th_l), (0, 1000));
+        assert_eq!((ty_r, th_r), (0, 1000));
     }
 }
