@@ -1,5 +1,7 @@
 use crate::importer::DataHasilImporPsd;
+use crate::model::ParameterAutoMesh;
 use crate::preferensi::AksiKeybind;
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 pub mod app;
@@ -64,6 +66,9 @@ pub struct StateAntarmuka {
     pub keybind_merekam: Option<(AksiKeybind, usize)>,
     /// Status modifier frame sebelumnya, dipakai mendeteksi penekanan Ctrl/Shift/Alt.
     pub keybind_modifier_sebelum: (bool, bool, bool),
+    /// Parameter Auto Mesh Toolbox per layer untuk layer yang **belum** punya Mesh.
+    /// Mesh yang sudah ada menyimpan parameternya sendiri di `DataMesh.parameter`.
+    pub parameter_auto_mesh: HashMap<String, ParameterAutoMesh>,
 }
 
 impl Default for StateAntarmuka {
@@ -97,6 +102,7 @@ impl Default for StateAntarmuka {
             tab_keybind_preferensi: false,
             keybind_merekam: None,
             keybind_modifier_sebelum: (false, false, false),
+            parameter_auto_mesh: HashMap::new(),
         }
     }
 }
@@ -111,5 +117,57 @@ impl StateAntarmuka {
         if self.daftar_log.len() > 250 {
             self.daftar_log.remove(0);
         }
+    }
+
+    /// Parameter Auto Mesh yang terakhir dipakai untuk layer ini (default bila belum pernah diubah).
+    pub fn parameter_auto_mesh_untuk(&self, id_layer: &str) -> ParameterAutoMesh {
+        self.parameter_auto_mesh
+            .get(id_layer)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Menyimpan parameter Auto Mesh layer ini di state editor per-layer, sehingga
+    /// checkbox & slider tidak kembali ke nilai default pada frame berikutnya walau
+    /// layer belum memiliki Mesh.
+    pub fn atur_parameter_auto_mesh(&mut self, id_layer: &str, parameter: ParameterAutoMesh) {
+        self.parameter_auto_mesh
+            .insert(id_layer.to_string(), parameter);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uji_parameter_auto_mesh_bertahan_antar_frame() {
+        let mut state = StateAntarmuka::default();
+        assert_eq!(
+            state.parameter_auto_mesh_untuk("Rambut"),
+            ParameterAutoMesh::default(),
+            "layer baru harus memakai nilai default"
+        );
+
+        let mut param = state.parameter_auto_mesh_untuk("Rambut");
+        param.auto_outline = false;
+        param.auto_mesh = false;
+        param.outline_only = true;
+        param.outline_density = 42.0;
+        state.atur_parameter_auto_mesh("Rambut", param.clone());
+
+        // Frame berikutnya (klik berikutnya) harus membaca nilai yang sama, bukan default.
+        let terbaca = state.parameter_auto_mesh_untuk("Rambut");
+        assert_eq!(terbaca, param);
+        assert!(!terbaca.auto_outline);
+        assert!(!terbaca.auto_mesh);
+        assert!(terbaca.outline_only);
+        assert_eq!(terbaca.outline_density, 42.0);
+
+        // Layer lain tidak ikut terpengaruh.
+        assert_eq!(
+            state.parameter_auto_mesh_untuk("Mata L"),
+            ParameterAutoMesh::default()
+        );
     }
 }

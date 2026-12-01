@@ -106,11 +106,13 @@ fn gambar_inspector_layer(
                 .map(|g| (g.lebar as f32, g.tinggi as f32, g.mask_alfa.clone()))
                 .unwrap_or((180.0, 180.0, None));
 
+            // Mesh yang sudah ada menyimpan parameternya sendiri; layer tanpa Mesh memakai
+            // state editor per-layer agar checkbox/slider tidak kembali ke default tiap frame.
             let mut param = proyek
                 .peta_mesh
                 .get(id_layer)
                 .map(|m| m.parameter.clone())
-                .unwrap_or_default();
+                .unwrap_or_else(|| state_ui.parameter_auto_mesh_untuk(id_layer));
 
             if let Some(mesh) = proyek.peta_mesh.get(id_layer) {
                 ui.horizontal(|ui| {
@@ -123,7 +125,10 @@ fn gambar_inspector_layer(
             }
 
             let mut berubah = false;
-            ui.checkbox(&mut param.auto_outline, "Auto Outline");
+            berubah |= ui
+                .checkbox(&mut param.auto_outline, "Auto Outline")
+                .on_hover_text("Trace the alpha silhouette as the outline (unchecked = rectangle bounds)")
+                .changed();
             berubah |= ui
                 .add(egui::Slider::new(&mut param.outline_density, 4.0..=64.0).text("Outline Density"))
                 .changed();
@@ -131,9 +136,19 @@ fn gambar_inspector_layer(
                 .add(egui::Slider::new(&mut param.outline_expand, 0.0..=32.0).text("Outline Expand"))
                 .changed();
 
-            ui.checkbox(&mut param.auto_mesh, "Auto Mesh");
+            // Outline-Only Mode mematikan titik interior, jadi `Auto Mesh` ditampilkan
+            // nonaktif selama mode itu aktif (nilainya tidak diubah diam-diam).
+            berubah |= ui
+                .add_enabled(
+                    !param.outline_only,
+                    egui::Checkbox::new(&mut param.auto_mesh, "Auto Mesh"),
+                )
+                .on_disabled_hover_text("Disabled while Outline-Only Mode is enabled")
+                .on_hover_text("Build interior mesh points (unchecked = outline points only)")
+                .changed();
             berubah |= ui
                 .checkbox(&mut param.outline_only, "Outline-Only Mode")
+                .on_hover_text("Only the outline contour is generated — no interior mesh points")
                 .changed();
 
             if !param.outline_only {
@@ -150,15 +165,27 @@ fn gambar_inspector_layer(
                 if let Some(mesh_lama) = proyek.peta_mesh.get_mut(id_layer) {
                     mesh_lama.parameter = param.clone();
                 }
+                state_ui.atur_parameter_auto_mesh(id_layer, param.clone());
             }
             ui.horizontal(|ui| {
                 if ui.button("Generate / Rebuild Mesh").clicked() {
+                    // Pakai parameter yang sedang aktif di UI (termasuk perubahan frame ini).
                     let mesh_baru = bangun_auto_mesh_dengan_mask(
                         id_layer,
                         lebar,
                         tinggi,
                         &param,
                         mask_alfa.as_ref(),
+                    );
+                    state_ui.atur_parameter_auto_mesh(id_layer, param.clone());
+                    state_ui.tambah_log(
+                        "MESH",
+                        format!(
+                            "Generated Mesh '{}': {} points, {} triangles",
+                            id_layer,
+                            mesh_baru.jumlah_titik(),
+                            mesh_baru.jumlah_segitiga()
+                        ),
                     );
                     proyek.peta_mesh.insert(id_layer.to_string(), mesh_baru);
                 }

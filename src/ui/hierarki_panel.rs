@@ -1,6 +1,6 @@
 use crate::model::{
-    bangun_auto_mesh_dengan_mask, validasi_nama_unik, KategoriRoot, NodeHierarki,
-    ParameterAutoMesh, ProyekAnimus, TipeNode,
+    bangun_auto_mesh_dengan_mask, validasi_nama_unik, KategoriRoot, NodeHierarki, ProyekAnimus,
+    TipeNode,
 };
 use crate::ui::StateAntarmuka;
 use egui::{Color32, RichText, Sense, Ui};
@@ -141,13 +141,10 @@ pub fn gambar_panel_hierarki(
                     .as_ref()
                     .map(|g| (g.lebar as f32, g.tinggi as f32, g.mask_alfa.as_ref()))
                     .unwrap_or((180.0, 180.0, None));
-                let mesh = bangun_auto_mesh_dengan_mask(
-                    &id,
-                    w,
-                    h,
-                    &ParameterAutoMesh::default(),
-                    mask_opt,
-                );
+                // Hormati parameter Auto Mesh yang sedang dipakai layer ini
+                // (default hanya bila layer belum pernah diatur di Inspector).
+                let parameter = state_ui.parameter_auto_mesh_untuk(&id);
+                let mesh = bangun_auto_mesh_dengan_mask(&id, w, h, &parameter, mask_opt);
                 state_ui.tambah_log(
                     "MESH",
                     format!(

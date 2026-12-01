@@ -4,7 +4,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 /// Parameter pada Auto Mesh Toolbox sesuai Section 6.1 PRD.
+/// `#[serde(default)]` menjaga file `.animus_rig` lama yang belum punya field ini tetap terbaca.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ParameterAutoMesh {
     pub outline_density: f32,
     pub outline_expand: f32,
@@ -52,6 +54,8 @@ pub struct DataMesh {
     pub id_layer: String,
     pub lebar_layer: f32,
     pub tinggi_layer: f32,
+    /// Konfigurasi Auto Mesh Toolbox milik layer ini; ikut tersimpan saat Save Rig.
+    #[serde(default)]
     pub parameter: ParameterAutoMesh,
     pub daftar_vertex: Vec<VertexMesh>,
     pub daftar_segitiga: Vec<SegitigaMesh>,
@@ -147,8 +151,10 @@ pub fn bangun_auto_mesh_dengan_mask(
         tambah_titik(pt[0], pt[1], true, &mut daftar_vertex, &mut titik_delaunay);
     }
 
-    // 2. Jika bukan mode Outline-Only, bangkitkan titik interior kisi heksagonal di dalam kontur
-    if !parameter.outline_only {
+    // 2. Jika bukan mode Outline-Only dan `Auto Mesh` aktif, bangkitkan titik interior
+    //    kisi heksagonal di dalam kontur. `Auto Mesh` yang dimatikan berarti hanya
+    //    outline yang dibangun (gambar tetap terender lewat segitiga outline).
+    if !parameter.outline_only && parameter.auto_mesh {
         let (mut min_x, mut max_x, mut min_y, mut max_y) =
             (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
         for &[x, y] in &outline_terresample {
@@ -525,4 +531,117 @@ fn jarak_ke_poligon(p: [f32; 2], poligon: &[[f32; 2]]) -> f32 {
         }
     }
     min_d2.sqrt()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uji_toggle_auto_mesh_dan_outline_only_dipakai_bangun_mesh() {
+        // Default: outline + titik interior.
+        let param_bawaan = ParameterAutoMesh::default();
+        let mesh_penuh = bangun_auto_mesh("Rambut", 200.0, 200.0, &param_bawaan);
+        assert!(
+            mesh_penuh.daftar_vertex.iter().any(|v| !v.adalah_outline),
+            "Auto Mesh aktif harus menghasilkan titik interior"
+        );
+        assert!(!mesh_penuh.daftar_segitiga.is_empty());
+
+        // Auto Mesh dimatikan: hanya titik outline, segitiga outline tetap ada agar
+        // gambar tetap terender.
+        let mut param_tanpa_interior = ParameterAutoMesh::default();
+        param_tanpa_interior.auto_mesh = false;
+        let mesh_outline_saja = bangun_auto_mesh("Rambut", 200.0, 200.0, &param_tanpa_interior);
+        assert!(mesh_outline_saja
+            .daftar_vertex
+            .iter()
+            .all(|v| v.adalah_outline));
+        assert!(!mesh_outline_saja.daftar_segitiga.is_empty());
+
+        // Outline-Only Mode: sama-sama tanpa titik interior, parameternya ikut tersimpan.
+        let mut param_outline_only = ParameterAutoMesh::default();
+        param_outline_only.outline_only = true;
+        let mesh_outline_only = bangun_auto_mesh("Rambut", 200.0, 200.0, &param_outline_only);
+        assert!(mesh_outline_only
+            .daftar_vertex
+            .iter()
+            .all(|v| v.adalah_outline));
+        assert!(mesh_outline_only.parameter.outline_only);
+        assert!(!mesh_outline_only.daftar_segitiga.is_empty());
+
+        // Parameter yang dikembalikan mesh harus sama dengan yang dipakai saat membangun.
+        assert_eq!(mesh_outline_only.parameter, param_outline_only);
+    }
+
+    #[test]
+    fn uji_auto_outline_false_memakai_batas_persegi() {
+        // MaskAlfa dengan piksel hanya di kuadran kanan-atas.
+        let (mw, mh) = (32u32, 32u32);
+        let mut alfa = vec![0u8; (mw * mh) as usize];
+        for y in 0..mh / 2 {
+            for x in mw / 2..mw {
+                alfa[(y * mw + x) as usize] = 255;
+            }
+        }
+        let mask = MaskAlfa {
+            lebar: mw,
+            tinggi: mh,
+            alfa,
+        };
+        let (lebar, tinggi) = (200.0f32, 200.0f32);
+
+        let mut param = ParameterAutoMesh::default();
+        let mesh_kontur =
+            bangun_auto_mesh_dengan_mask("Rambut", lebar, tinggi, &param, Some(&mask));
+        let outline_kontur: Vec<[f32; 2]> = mesh_kontur
+            .daftar_vertex
+            .iter()
+            .filter(|v| v.adalah_outline)
+            .map(|v| v.posisi_awal)
+            .collect();
+        assert!(outline_kontur
+            .iter()
+            .all(|p| p[0] > -lebar * 0.1 && p[1] < tinggi * 0.1));
+
+        // Auto Outline dimatikan: kontur memakai persegi penuh layer.
+        param.auto_outline = false;
+        let mesh_persegi =
+            bangun_auto_mesh_dengan_mask("Rambut", lebar, tinggi, &param, Some(&mask));
+        assert!(mesh_persegi
+            .daftar_vertex
+            .iter()
+            .any(|v| v.adalah_outline && v.posisi_awal[0] < -lebar * 0.4));
+        assert!(!mesh_persegi.daftar_vertex.is_empty());
+    }
+
+    #[test]
+    fn uji_parameter_lama_tanpa_field_baru_tetap_terbaca() {
+        // DataMesh lama (sebelum ada `parameter`) harus diisi default, bukan gagal deserialize.
+        let json = r#"{
+            "id_layer": "Rambut",
+            "lebar_layer": 128.0,
+            "tinggi_layer": 128.0,
+            "daftar_vertex": [],
+            "daftar_segitiga": []
+        }"#;
+        let mesh: DataMesh = serde_json::from_str(json).expect("mesh lama harus tetap terbaca");
+        assert_eq!(mesh.parameter, ParameterAutoMesh::default());
+
+        // Sebagian field parameter hilang → field tersebut memakai nilai default.
+        let json_param = r#"{"auto_outline": false, "outline_only": true}"#;
+        let param: ParameterAutoMesh =
+            serde_json::from_str(json_param).expect("parameter lama harus tetap terbaca");
+        assert!(!param.auto_outline);
+        assert!(param.outline_only);
+        assert_eq!(param.outline_density, ParameterAutoMesh::default().outline_density);
+
+        // Round-trip penuh: parameter yang melekat pada mesh ikut tersimpan saat Save Rig
+        // (.animus_rig) dan pulih identik saat Load.
+        let mesh = bangun_auto_mesh("Rambut", 100.0, 100.0, &param);
+        let json_mesh = serde_json::to_string(&mesh).expect("mesh harus bisa diserialisasi");
+        assert!(json_mesh.contains("\"outline_only\":true"));
+        let pulih: DataMesh = serde_json::from_str(&json_mesh).expect("mesh hasil save harus terbaca");
+        assert_eq!(pulih.parameter, param);
+    }
 }
