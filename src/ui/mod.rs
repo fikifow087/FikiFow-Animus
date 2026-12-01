@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex};
 
 pub mod app;
 pub mod dopesheet_panel;
+pub mod gl_renderer;
 pub mod hierarki_panel;
 pub mod inspector_panel;
 pub mod jendela_khusus;

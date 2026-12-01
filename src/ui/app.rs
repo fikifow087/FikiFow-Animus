@@ -5,6 +5,7 @@ use crate::preferensi::{
     PenyaringTampilan,
 };
 use crate::ui::dopesheet_panel::gambar_panel_dopesheet;
+use crate::ui::gl_renderer::RendererKanvasGl;
 use crate::ui::hierarki_panel::gambar_panel_hierarki;
 use crate::ui::inspector_panel::gambar_panel_inspector;
 use crate::ui::jendela_khusus::gambar_jendela_khusus;
@@ -56,9 +57,28 @@ impl AplikasiAnimus {
             format!("MCP Server listening on 127.0.0.1:{}", pengaturan.port_mcp),
         );
 
+        let mut state_vp = StateViewport::default();
+        if let Some(ref gl) = cc.gl {
+            match RendererKanvasGl::baru(gl) {
+                Ok(renderer) => {
+                    state_vp.renderer_gl = Some(Arc::new(Mutex::new(renderer)));
+                    state_ui.tambah_log(
+                        "GFX",
+                        "OpenGL straight-alpha canvas renderer initialized.".to_string(),
+                    );
+                }
+                Err(err) => {
+                    state_ui.tambah_log(
+                        "GFX",
+                        format!("Fallback to egui renderer (GL init error: {err})"),
+                    );
+                }
+            }
+        }
+
         Self {
             proyek_bersama,
-            state_vp: StateViewport::default(),
+            state_vp,
             state_ui,
             pengaturan,
             tema_dark,

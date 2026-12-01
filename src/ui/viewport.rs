@@ -3,9 +3,13 @@ use crate::model::{
     ProyekAnimus, TipeNode,
 };
 use crate::preferensi::{JenisTema, KonfigurasiTema, PengaturanAplikasi, PenyaringTampilan};
+use crate::ui::gl_renderer::{
+    DataTeksturGlUpload, PerintahGambarLayerGl, RendererKanvasGl, VertexKanvasGl,
+};
 use crate::ui::{AlatViewport, StateAntarmuka};
 use egui::{Color32, Pos2, Rect, Sense, Stroke, Vec2};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
 
 /// State kamera Viewport (pan & zoom).
 #[derive(Clone)]
@@ -13,6 +17,8 @@ pub struct StateViewport {
     pub pan: Vec2,
     pub zoom: f32,
     pub tekstur_cache: HashMap<String, egui::TextureHandle>,
+    pub renderer_gl: Option<Arc<Mutex<RendererKanvasGl>>>,
+    pub tekstur_gl_siap: HashSet<String>,
     pub titik_warp_sedang_diseret: Option<(String, usize)>,
     pub pin_spline_sedang_diseret: Option<(String, usize)>,
     pub bone_sedang_diseret: Option<String>,
@@ -22,6 +28,8 @@ pub struct StateViewport {
     /// Filter sampling terakhir yang dipakai saat upload tekstur. Bila berbeda dengan
     /// `View > Smoothing`, cache dibuang dan semua tekstur di-upload ulang.
     pub penyaring_terpasang: Option<PenyaringTampilan>,
+    /// Nilai alpha (0..=255) terakhir yang di-upload ke GPU per layer.
+    pub opasitas_terpasang: HashMap<String, u8>,
     /// Warna solid latar belakang kanvas (di atas checkerboard) & opasitasnya (0.0..=1.0).
     pub warna_kanvas_solid: Color32,
     pub opasitas_kanvas_solid: f32,
@@ -33,11 +41,14 @@ impl Default for StateViewport {
             pan: Vec2::ZERO,
             zoom: 0.55,
             tekstur_cache: HashMap::new(),
+            renderer_gl: None,
+            tekstur_gl_siap: HashSet::new(),
             titik_warp_sedang_diseret: None,
             pin_spline_sedang_diseret: None,
             bone_sedang_diseret: None,
             semua_tekstur_siap: false,
             penyaring_terpasang: None,
+            opasitas_terpasang: HashMap::new(),
             warna_kanvas_solid: Color32::from_rgb(220, 220, 220),
             opasitas_kanvas_solid: 0.0,
         }
@@ -201,11 +212,17 @@ pub fn gambar_viewport(
     }
     painter_kerja.rect_stroke(rect_kanvas, 0.0, Stroke::new(1.0, palet.garis_kanvas));
 
-    // Filter sampling melekat pada tekstur di egui, jadi saat `View > Smoothing` berubah
-    // cache dibuang lebih dulu lalu semuanya di-upload ulang dengan TextureOptions baru.
+    let pakai_gl_kanvas = state_vp.renderer_gl.is_some();
+    let mut perlu_reset_gl = false;
+
+    // Filter sampling melekat pada tekstur, jadi saat `View > Smoothing` berubah
+    // cache dibuang lebih dulu lalu semuanya di-upload ulang dengan opsi baru.
     if state_vp.penyaring_terpasang != Some(pengaturan.penyaring_tampilan) {
         state_vp.tekstur_cache.clear();
+        state_vp.opasitas_terpasang.clear();
         state_vp.semua_tekstur_siap = false;
+        state_vp.tekstur_gl_siap.clear();
+        perlu_reset_gl = true;
         state_vp.penyaring_terpasang = Some(pengaturan.penyaring_tampilan);
     }
 
@@ -213,10 +230,13 @@ pub fn gambar_viewport(
     if state_ui.perlu_reset_cache_tekstur {
         // PSD baru diimpor: bersihkan cache lama dan reset dirty flag
         state_vp.tekstur_cache.clear();
+        state_vp.opasitas_terpasang.clear();
         state_vp.semua_tekstur_siap = false;
+        state_vp.tekstur_gl_siap.clear();
+        perlu_reset_gl = true;
         state_ui.perlu_reset_cache_tekstur = false;
     }
-    if !state_vp.semua_tekstur_siap {
+    if !pakai_gl_kanvas && !state_vp.semua_tekstur_siap {
         let sebelum = state_vp.tekstur_cache.len();
         unggah_tekstur_layer(
             &mut proyek.folder_character,
@@ -238,6 +258,10 @@ pub fn gambar_viewport(
     let mut urutan_render: Vec<&NodeHierarki> = Vec::new();
     kumpulkan_layer_render(&proyek.folder_character, &mut urutan_render);
     urutan_render.reverse();
+
+    let mut perlu_reupload_opasitas = false;
+    let mut pending_uploads_gl: Vec<DataTeksturGlUpload> = Vec::new();
+    let mut daftar_gambar_gl: Vec<PerintahGambarLayerGl> = Vec::new();
 
     for node in &urutan_render {
         if !node.terlihat {
@@ -275,80 +299,85 @@ pub fn gambar_viewport(
             state_vp.dunia_ke_layar(pusat_vp, p)
         };
 
-        // Gambar tekstur raster jika ada di cache GPU
+        // Gambar tekstur raster:
+        // - Jika backend OpenGL (`pakai_gl_kanvas`): kumpulkan ke `daftar_gambar_gl` (straight-alpha GLSL).
+        // - Jika backend wgpu (DX12/Vulkan): render langsung via `egui::Painter`.
         if let Some(ref gambar) = node.data_gambar {
-            if let Some(tekstur) = state_vp.tekstur_cache.get(&node.id_unik) {
-                let alpha = ((node.opasitas_persen / 100.0).clamp(0.0, 1.0) * 255.0) as u8;
-                // tint_straight: dipakai oleh painter.image() — straight-alpha, tidak ada white halo.
-                let tint = if memiliki_mask_aktif {
-                    Color32::from_rgba_unmultiplied(235, 250, 255, alpha)
-                } else {
-                    Color32::from_rgba_unmultiplied(255, 255, 255, alpha)
-                };
-                // tint_premul: dipakai oleh egui::Mesh vertex color.
-                // egui GPU shader mengharapkan premultiplied alpha pada vertex color,
-                // sehingga R/G/B harus dikalikan alpha/255 agar tidak ada white halo di tepi.
-                let tint_premul = {
-                    let (r, g, b) = if memiliki_mask_aktif { (235u8, 250u8, 255u8) } else { (255u8, 255u8, 255u8) };
-                    let a = alpha as u32;
-                    Color32::from_rgba_premultiplied(
-                        ((r as u32 * a) / 255) as u8,
-                        ((g as u32 * a) / 255) as u8,
-                        ((b as u32 * a) / 255) as u8,
-                        alpha,
-                    )
-                };
+            let alpha_f = (node.opasitas_persen / 100.0).clamp(0.0, 1.0);
+            let alpha = (alpha_f * 255.0) as u8;
+            if alpha == 0 {
+                continue;
+            }
 
-                let sedang_terdeformasi = spline_opt.is_some()
-                    || warp_opt.is_some()
-                    || mesh_opt.map_or(false, |m| {
-                        m.daftar_vertex.iter().any(|v| {
-                            (v.posisi_saat_ini[0] - v.posisi_awal[0]).abs() > 1e-3
-                                || (v.posisi_saat_ini[1] - v.posisi_awal[1]).abs() > 1e-3
-                        })
-                    });
+            let sedang_terdeformasi = spline_opt.is_some()
+                || warp_opt.is_some()
+                || mesh_opt.map_or(false, |m| {
+                    m.daftar_vertex.iter().any(|v| {
+                        (v.posisi_saat_ini[0] - v.posisi_awal[0]).abs() > 1e-3
+                            || (v.posisi_saat_ini[1] - v.posisi_awal[1]).abs() > 1e-3
+                    })
+                });
 
-                if let (true, Some(mesh)) = (sedang_terdeformasi, mesh_opt) {
-                    // Render tekstur mengikuti segitiga Mesh yang sudah terdeformasi Warp/Spline.
-                    // Vertex color harus premultiplied alpha agar shader egui tidak menghasilkan white halo.
-                    let mut egui_mesh = egui::Mesh::with_texture(tekstur.id());
-                    egui_mesh.vertices.reserve(mesh.daftar_vertex.len());
-                    for v in &mesh.daftar_vertex {
-                        egui_mesh.vertices.push(egui::epaint::Vertex {
-                            pos: hitung_posisi_vertex(v.posisi_saat_ini),
-                            uv: Pos2::new(v.uv[0], v.uv[1]),
-                            color: tint_premul,
+            if pakai_gl_kanvas {
+                if !state_vp.tekstur_gl_siap.contains(&node.id_unik) {
+                    if let Some(ref piksel) = gambar.piksel_rgba {
+                        pending_uploads_gl.push(DataTeksturGlUpload {
+                            id_unik: node.id_unik.clone(),
+                            lebar: gambar.lebar,
+                            tinggi: gambar.tinggi,
+                            piksel_rgba: piksel.clone(),
                         });
                     }
+                }
+
+                let color_gl = if memiliki_mask_aktif {
+                    [235.0 / 255.0, 250.0 / 255.0, 1.0, alpha_f]
+                } else {
+                    [1.0, 1.0, 1.0, alpha_f]
+                };
+
+                let mut cmd = PerintahGambarLayerGl {
+                    id_unik: node.id_unik.clone(),
+                    vertices: Vec::new(),
+                    indices: Vec::new(),
+                };
+
+                if let (true, Some(mesh)) = (sedang_terdeformasi, mesh_opt) {
+                    cmd.vertices.reserve(mesh.daftar_vertex.len());
+                    for v in &mesh.daftar_vertex {
+                        let p = hitung_posisi_vertex(v.posisi_saat_ini);
+                        cmd.vertices.push(VertexKanvasGl {
+                            pos: [p.x, p.y],
+                            uv: v.uv,
+                            color: color_gl,
+                        });
+                    }
+                    cmd.indices.reserve(mesh.daftar_segitiga.len() * 3);
                     for tri in &mesh.daftar_segitiga {
-                        if tri.indeks[0] < egui_mesh.vertices.len()
-                            && tri.indeks[1] < egui_mesh.vertices.len()
-                            && tri.indeks[2] < egui_mesh.vertices.len()
+                        if tri.indeks[0] < cmd.vertices.len()
+                            && tri.indeks[1] < cmd.vertices.len()
+                            && tri.indeks[2] < cmd.vertices.len()
                         {
-                            egui_mesh.add_triangle(
-                                tri.indeks[0] as u32,
-                                tri.indeks[1] as u32,
-                                tri.indeks[2] as u32,
-                            );
+                            cmd.indices.push(tri.indeks[0] as u32);
+                            cmd.indices.push(tri.indeks[1] as u32);
+                            cmd.indices.push(tri.indeks[2] as u32);
                         }
                     }
-                    painter_kerja.add(egui::Shape::mesh(egui_mesh));
                 } else if spline_opt.is_some() || warp_opt.is_some() {
-                    // Layer terikat Warp/Spline tanpa Auto Mesh: buat grid 8x8 agar tetap ter-warp halus
                     let div = 8usize;
                     let w_lokal = gambar.lebar as f32;
                     let h_lokal = gambar.tinggi as f32;
-                    let mut egui_mesh = egui::Mesh::with_texture(tekstur.id());
                     for iy in 0..=div {
                         let fy = iy as f32 / div as f32;
                         for ix in 0..=div {
                             let fx = ix as f32 / div as f32;
                             let lx = (fx - 0.5) * w_lokal;
                             let ly = (fy - 0.5) * h_lokal;
-                            egui_mesh.vertices.push(egui::epaint::Vertex {
-                                pos: hitung_posisi_vertex([lx, ly]),
-                                uv: Pos2::new(fx, fy),
-                                color: tint_premul,
+                            let p = hitung_posisi_vertex([lx, ly]);
+                            cmd.vertices.push(VertexKanvasGl {
+                                pos: [p.x, p.y],
+                                uv: [fx, fy],
+                                color: color_gl,
                             });
                         }
                     }
@@ -359,30 +388,172 @@ pub fn gambar_viewport(
                             let i10 = (iy * cols + ix + 1) as u32;
                             let i01 = ((iy + 1) * cols + ix) as u32;
                             let i11 = ((iy + 1) * cols + ix + 1) as u32;
-                            egui_mesh.add_triangle(i00, i10, i11);
-                            egui_mesh.add_triangle(i00, i11, i01);
+                            cmd.indices.extend_from_slice(&[i00, i10, i11, i00, i11, i01]);
                         }
                     }
-                    painter_kerja.add(egui::Shape::mesh(egui_mesh));
                 } else {
-                    // Flat (tidak terdeformasi): gunakan painter.image() agar alpha blending straight-alpha
-                    // benar dan tidak ada white halo di tepi semi-transparan.
                     let pos_pusat = state_vp.dunia_ke_layar(pusat_vp, node.transformasi.posisi);
                     let zoom_saat_ini = state_vp.zoom;
                     let ukuran = Vec2::new(
                         gambar.lebar as f32 * node.transformasi.skala[0] * zoom_saat_ini,
                         gambar.tinggi as f32 * node.transformasi.skala[1] * zoom_saat_ini,
                     );
-                    let rect_layer = Rect::from_center_size(pos_pusat, ukuran);
-                    painter_kerja.image(
-                        tekstur.id(),
-                        rect_layer,
-                        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                        tint,
-                    );
+                    let r = Rect::from_center_size(pos_pusat, ukuran);
+                    cmd.vertices = vec![
+                        VertexKanvasGl { pos: [r.min.x, r.min.y], uv: [0.0, 0.0], color: color_gl },
+                        VertexKanvasGl { pos: [r.max.x, r.min.y], uv: [1.0, 0.0], color: color_gl },
+                        VertexKanvasGl { pos: [r.max.x, r.max.y], uv: [1.0, 1.0], color: color_gl },
+                        VertexKanvasGl { pos: [r.min.x, r.max.y], uv: [0.0, 1.0], color: color_gl },
+                    ];
+                    cmd.indices = vec![0, 1, 2, 0, 2, 3];
+                }
+
+                daftar_gambar_gl.push(cmd);
+            } else {
+                if state_vp.opasitas_terpasang.get(&node.id_unik).copied() != Some(alpha) {
+                    perlu_reupload_opasitas = true;
+                }
+                if let Some(tekstur) = state_vp.tekstur_cache.get(&node.id_unik) {
+                    let tint = if memiliki_mask_aktif {
+                        Color32::from_rgb(235, 250, 255)
+                    } else {
+                        Color32::WHITE
+                    };
+                    let tint_premul = tint;
+
+                    if let (true, Some(mesh)) = (sedang_terdeformasi, mesh_opt) {
+                        let mut egui_mesh = egui::Mesh::with_texture(tekstur.id());
+                        egui_mesh.vertices.reserve(mesh.daftar_vertex.len());
+                        for v in &mesh.daftar_vertex {
+                            egui_mesh.vertices.push(egui::epaint::Vertex {
+                                pos: hitung_posisi_vertex(v.posisi_saat_ini),
+                                uv: Pos2::new(v.uv[0], v.uv[1]),
+                                color: tint_premul,
+                            });
+                        }
+                        for tri in &mesh.daftar_segitiga {
+                            if tri.indeks[0] < egui_mesh.vertices.len()
+                                && tri.indeks[1] < egui_mesh.vertices.len()
+                                && tri.indeks[2] < egui_mesh.vertices.len()
+                            {
+                                egui_mesh.add_triangle(
+                                    tri.indeks[0] as u32,
+                                    tri.indeks[1] as u32,
+                                    tri.indeks[2] as u32,
+                                );
+                            }
+                        }
+                        painter_kerja.add(egui::Shape::mesh(egui_mesh));
+                    } else if spline_opt.is_some() || warp_opt.is_some() {
+                        let div = 8usize;
+                        let w_lokal = gambar.lebar as f32;
+                        let h_lokal = gambar.tinggi as f32;
+                        let mut egui_mesh = egui::Mesh::with_texture(tekstur.id());
+                        for iy in 0..=div {
+                            let fy = iy as f32 / div as f32;
+                            for ix in 0..=div {
+                                let fx = ix as f32 / div as f32;
+                                let lx = (fx - 0.5) * w_lokal;
+                                let ly = (fy - 0.5) * h_lokal;
+                                egui_mesh.vertices.push(egui::epaint::Vertex {
+                                    pos: hitung_posisi_vertex([lx, ly]),
+                                    uv: Pos2::new(fx, fy),
+                                    color: tint_premul,
+                                });
+                            }
+                        }
+                        let cols = div + 1;
+                        for iy in 0..div {
+                            for ix in 0..div {
+                                let i00 = (iy * cols + ix) as u32;
+                                let i10 = (iy * cols + ix + 1) as u32;
+                                let i01 = ((iy + 1) * cols + ix) as u32;
+                                let i11 = ((iy + 1) * cols + ix + 1) as u32;
+                                egui_mesh.add_triangle(i00, i10, i11);
+                                egui_mesh.add_triangle(i00, i11, i01);
+                            }
+                        }
+                        painter_kerja.add(egui::Shape::mesh(egui_mesh));
+                    } else {
+                        let pos_pusat = state_vp.dunia_ke_layar(pusat_vp, node.transformasi.posisi);
+                        let zoom_saat_ini = state_vp.zoom;
+                        let ukuran = Vec2::new(
+                            gambar.lebar as f32 * node.transformasi.skala[0] * zoom_saat_ini,
+                            gambar.tinggi as f32 * node.transformasi.skala[1] * zoom_saat_ini,
+                        );
+                        let rect_layer = Rect::from_center_size(pos_pusat, ukuran);
+                        painter_kerja.image(
+                            tekstur.id(),
+                            rect_layer,
+                            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                            tint,
+                        );
+                    }
                 }
             }
         }
+    }
+
+    for data in &pending_uploads_gl {
+        state_vp.tekstur_gl_siap.insert(data.id_unik.clone());
+    }
+
+    if pakai_gl_kanvas && (!daftar_gambar_gl.is_empty() || perlu_reset_gl) {
+        if let Some(ref gl_arc) = state_vp.renderer_gl {
+            let gl_arc_cb = Arc::clone(gl_arc);
+            let penyaring_aktif = pengaturan.penyaring_tampilan;
+            let cb = eframe::egui_glow::CallbackFn::new(move |info, painter| {
+                let gl = painter.gl();
+                if let Ok(mut renderer) = gl_arc_cb.lock() {
+                    if perlu_reset_gl {
+                        renderer.bersihkan_tekstur(gl);
+                        renderer.penyaring_terpasang = Some(penyaring_aktif);
+                    }
+                    for data in &pending_uploads_gl {
+                        renderer.pastikan_tekstur(gl, data, penyaring_aktif);
+                    }
+                    let ukuran_points = [
+                        info.screen_size_px[0] as f32 / info.pixels_per_point,
+                        info.screen_size_px[1] as f32 / info.pixels_per_point,
+                    ];
+                    renderer.gambar_daftar_layer(gl, ukuran_points, &daftar_gambar_gl);
+                }
+            });
+            painter_kerja.add(egui::Shape::Callback(egui::PaintCallback {
+                rect: rect_kerja,
+                callback: Arc::new(cb),
+            }));
+        }
+    }
+
+    // Render wireframe Mesh & titik Weight Paint di atas seluruh tekstur layer
+    for node in &urutan_render {
+        if !node.terlihat {
+            continue;
+        }
+        let spline_opt = proyek
+            .daftar_spline_deformer
+            .iter()
+            .find(|s| s.id_layer_mesh == node.id_unik);
+        let warp_opt = proyek
+            .daftar_warp_deformer
+            .iter()
+            .find(|w| w.daftar_layer_terikat.contains(&node.id_unik));
+        let mesh_opt = proyek.peta_mesh.get(&node.id_unik);
+
+        let hitung_posisi_vertex = |v_pos: [f32; 2]| -> Pos2 {
+            let mut p = [
+                v_pos[0] * node.transformasi.skala[0] + node.transformasi.posisi[0],
+                v_pos[1] * node.transformasi.skala[1] + node.transformasi.posisi[1],
+            ];
+            if let Some(sp) = spline_opt {
+                p = sp.deformasi_titik_spline(p);
+            }
+            if let Some(wd) = warp_opt {
+                p = wd.deformasi_titik(p);
+            }
+            state_vp.dunia_ke_layar(pusat_vp, p)
+        };
 
         // Gambar Mesh wireframe & Weight Paint vertex jika layer memiliki Mesh
         if let Some(mesh) = mesh_opt {
@@ -420,6 +591,9 @@ pub fn gambar_viewport(
                 }
             }
         }
+    }
+    if perlu_reupload_opasitas {
+        state_vp.semua_tekstur_siap = false;
     }
 
     // Garis bantu sumbu tengah digambar di atas seluruh layer PSD agar tidak tertutup
@@ -800,17 +974,33 @@ fn unggah_tekstur_layer(
     opsi_tekstur: egui::TextureOptions,
 ) {
     if node.tipe == TipeNode::RasterLayer && node.terlihat {
-        if let Some(ref gambar) = node.data_gambar {
-            if !state_vp.tekstur_cache.contains_key(&node.id_unik) {
+        let alpha_target = ((node.opasitas_persen / 100.0).clamp(0.0, 1.0) * 255.0) as u8;
+        let perlu_upload = !state_vp.tekstur_cache.contains_key(&node.id_unik)
+            || state_vp.opasitas_terpasang.get(&node.id_unik).copied() != Some(alpha_target);
+        if perlu_upload {
+            if let Some(ref gambar) = node.data_gambar {
                 // Piksel sengaja dipinjam (tidak di-`take()`) agar tekstur bisa dibangun ulang
-                // ketika filter sampling diganti lewat `View > Smoothing`.
+                // ketika filter sampling atau opacity layer berubah.
                 if let Some(ref piksel) = gambar.piksel_rgba {
-                    let color_image = egui::ColorImage::from_rgba_unmultiplied(
-                        [gambar.lebar as usize, gambar.tinggi as usize],
-                        piksel,
-                    );
+                    let color_image = if alpha_target == 255 {
+                        egui::ColorImage::from_rgba_unmultiplied(
+                            [gambar.lebar as usize, gambar.tinggi as usize],
+                            piksel,
+                        )
+                    } else {
+                        let mut piksel_opasitas = piksel.clone();
+                        let a_mul = alpha_target as u32;
+                        for chunk in piksel_opasitas.chunks_exact_mut(4) {
+                            chunk[3] = ((chunk[3] as u32 * a_mul) / 255) as u8;
+                        }
+                        egui::ColorImage::from_rgba_unmultiplied(
+                            [gambar.lebar as usize, gambar.tinggi as usize],
+                            &piksel_opasitas,
+                        )
+                    };
                     let handle = ctx.load_texture(&node.id_unik, color_image, opsi_tekstur);
                     state_vp.tekstur_cache.insert(node.id_unik.clone(), handle);
+                    state_vp.opasitas_terpasang.insert(node.id_unik.clone(), alpha_target);
                 }
             }
         }
