@@ -6,6 +6,7 @@ use crate::preferensi::{JenisTema, KonfigurasiTema, PengaturanAplikasi, Penyarin
 use crate::ui::gl_renderer::{
     DataTeksturGlUpload, PerintahGambarLayerGl, RendererKanvasGl, VertexKanvasGl,
 };
+use crate::ui::wgpu_renderer::CallbackKanvasWgpu;
 use crate::ui::{AlatViewport, StateAntarmuka};
 use egui::{Color32, Pos2, Rect, Sense, Stroke, Vec2};
 use std::collections::{HashMap, HashSet};
@@ -18,6 +19,7 @@ pub struct StateViewport {
     pub zoom: f32,
     pub tekstur_cache: HashMap<String, egui::TextureHandle>,
     pub renderer_gl: Option<Arc<Mutex<RendererKanvasGl>>>,
+    pub pakai_wgpu_kanvas: bool,
     pub tekstur_gl_siap: HashSet<String>,
     pub titik_warp_sedang_diseret: Option<(String, usize)>,
     pub pin_spline_sedang_diseret: Option<(String, usize)>,
@@ -42,6 +44,7 @@ impl Default for StateViewport {
             zoom: 0.55,
             tekstur_cache: HashMap::new(),
             renderer_gl: None,
+            pakai_wgpu_kanvas: false,
             tekstur_gl_siap: HashSet::new(),
             titik_warp_sedang_diseret: None,
             pin_spline_sedang_diseret: None,
@@ -213,6 +216,7 @@ pub fn gambar_viewport(
     painter_kerja.rect_stroke(rect_kanvas, 0.0, Stroke::new(1.0, palet.garis_kanvas));
 
     let pakai_gl_kanvas = state_vp.renderer_gl.is_some();
+    let pakai_custom_kanvas = pakai_gl_kanvas || state_vp.pakai_wgpu_kanvas;
     let mut perlu_reset_gl = false;
 
     // Filter sampling melekat pada tekstur, jadi saat `View > Smoothing` berubah
@@ -236,7 +240,7 @@ pub fn gambar_viewport(
         perlu_reset_gl = true;
         state_ui.perlu_reset_cache_tekstur = false;
     }
-    if !pakai_gl_kanvas && !state_vp.semua_tekstur_siap {
+    if !pakai_custom_kanvas && !state_vp.semua_tekstur_siap {
         let sebelum = state_vp.tekstur_cache.len();
         unggah_tekstur_layer(
             &mut proyek.folder_character,
@@ -255,15 +259,15 @@ pub fn gambar_viewport(
     }
 
     // Kumpulkan daftar layer Character dari bawah ke atas (reverse dari urutan Hierarchy atas-ke-bawah)
-    let mut urutan_render: Vec<&NodeHierarki> = Vec::new();
-    kumpulkan_layer_render(&proyek.folder_character, &mut urutan_render);
+    let mut urutan_render: Vec<(&NodeHierarki, f32)> = Vec::new();
+    kumpulkan_layer_render(&proyek.folder_character, 1.0, &mut urutan_render);
     urutan_render.reverse();
 
     let mut perlu_reupload_opasitas = false;
     let mut pending_uploads_gl: Vec<DataTeksturGlUpload> = Vec::new();
     let mut daftar_gambar_gl: Vec<PerintahGambarLayerGl> = Vec::new();
 
-    for node in &urutan_render {
+    for (node, opasitas_efektif) in &urutan_render {
         if !node.terlihat {
             continue;
         }
@@ -303,7 +307,7 @@ pub fn gambar_viewport(
         // - Jika backend OpenGL (`pakai_gl_kanvas`): kumpulkan ke `daftar_gambar_gl` (straight-alpha GLSL).
         // - Jika backend wgpu (DX12/Vulkan): render langsung via `egui::Painter`.
         if let Some(ref gambar) = node.data_gambar {
-            let alpha_f = (node.opasitas_persen / 100.0).clamp(0.0, 1.0);
+            let alpha_f = opasitas_efektif.clamp(0.0, 1.0);
             let alpha = (alpha_f * 255.0) as u8;
             if alpha == 0 {
                 continue;
@@ -318,7 +322,7 @@ pub fn gambar_viewport(
                     })
                 });
 
-            if pakai_gl_kanvas {
+            if pakai_custom_kanvas {
                 if !state_vp.tekstur_gl_siap.contains(&node.id_unik) {
                     if let Some(ref piksel) = gambar.piksel_rgba {
                         pending_uploads_gl.push(DataTeksturGlUpload {
@@ -512,11 +516,17 @@ pub fn gambar_viewport(
                     for data in &pending_uploads_gl {
                         renderer.pastikan_tekstur(gl, data, penyaring_aktif);
                     }
-                    let ukuran_points = [
-                        info.screen_size_px[0] as f32 / info.pixels_per_point,
-                        info.screen_size_px[1] as f32 / info.pixels_per_point,
+                    let vp = info.viewport_in_pixels();
+                    let ppp = info.pixels_per_point;
+                    let vp_min_y_px =
+                        info.screen_size_px[1] as f32 - (vp.from_bottom_px + vp.height_px) as f32;
+                    let viewport_points = [
+                        vp.left_px as f32 / ppp,
+                        vp_min_y_px / ppp,
+                        vp.width_px as f32 / ppp,
+                        vp.height_px as f32 / ppp,
                     ];
-                    renderer.gambar_daftar_layer(gl, ukuran_points, &daftar_gambar_gl);
+                    renderer.gambar_daftar_layer(gl, viewport_points, &daftar_gambar_gl);
                 }
             });
             painter_kerja.add(egui::Shape::Callback(egui::PaintCallback {
@@ -524,10 +534,27 @@ pub fn gambar_viewport(
                 callback: Arc::new(cb),
             }));
         }
+    } else if state_vp.pakai_wgpu_kanvas && (!daftar_gambar_gl.is_empty() || perlu_reset_gl) {
+        let cb = CallbackKanvasWgpu {
+            perlu_reset: perlu_reset_gl,
+            penyaring: pengaturan.penyaring_tampilan,
+            pending_uploads: Arc::new(pending_uploads_gl),
+            daftar_gambar: Arc::new(daftar_gambar_gl),
+            viewport_points: [
+                rect_kerja.min.x,
+                rect_kerja.min.y,
+                rect_kerja.width(),
+                rect_kerja.height(),
+            ],
+        };
+        painter_kerja.add(eframe::egui_wgpu::Callback::new_paint_callback(
+            rect_kerja,
+            cb,
+        ));
     }
 
     // Render wireframe Mesh & titik Weight Paint di atas seluruh tekstur layer
-    for node in &urutan_render {
+    for (node, _) in &urutan_render {
         if !node.terlihat {
             continue;
         }
@@ -1012,15 +1039,20 @@ fn unggah_tekstur_layer(
     }
 }
 
-fn kumpulkan_layer_render<'a>(node: &'a NodeHierarki, hasil: &mut Vec<&'a NodeHierarki>) {
+fn kumpulkan_layer_render<'a>(
+    node: &'a NodeHierarki,
+    opasitas_induk: f32,
+    hasil: &mut Vec<(&'a NodeHierarki, f32)>,
+) {
     if !node.terlihat {
         return;
     }
+    let opasitas_saat_ini = opasitas_induk * (node.opasitas_persen / 100.0).clamp(0.0, 1.0);
     match node.tipe {
-        TipeNode::RasterLayer => hasil.push(node),
+        TipeNode::RasterLayer => hasil.push((node, opasitas_saat_ini)),
         TipeNode::FolderRoot(_) | TipeNode::Group => {
             for anak in &node.daftar_anak {
-                kumpulkan_layer_render(anak, hasil);
+                kumpulkan_layer_render(anak, opasitas_saat_ini, hasil);
             }
         }
         _ => {}

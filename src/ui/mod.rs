@@ -9,6 +9,7 @@ pub mod inspector_panel;
 pub mod jendela_khusus;
 pub mod preferensi_panel;
 pub mod viewport;
+pub mod wgpu_renderer;
 
 pub use app::*;
 

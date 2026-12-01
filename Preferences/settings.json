@@ -2,6 +2,7 @@
   "tema_aktif": "Light",
   "tampilkan_rulers": true,
   "tampilkan_sumbu_tengah": true,
+  "penyaring_tampilan": "Nearest",
   "port_mcp": 7420,
   "api_grafis": "Vulkan",
   "versi_api": "1.2"

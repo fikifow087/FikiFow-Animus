@@ -11,6 +11,7 @@ use crate::ui::inspector_panel::gambar_panel_inspector;
 use crate::ui::jendela_khusus::gambar_jendela_khusus;
 use crate::ui::preferensi_panel::gambar_jendela_preferensi;
 use crate::ui::viewport::{gambar_viewport, StateViewport};
+use crate::ui::wgpu_renderer::RendererKanvasWgpu;
 use crate::ui::StateAntarmuka;
 use egui::{Color32, RichText, Rounding, Stroke};
 use std::path::PathBuf;
@@ -74,6 +75,18 @@ impl AplikasiAnimus {
                     );
                 }
             }
+        } else if let Some(ref wgpu_state) = cc.wgpu_render_state {
+            let renderer = RendererKanvasWgpu::baru(&wgpu_state.device, wgpu_state.target_format);
+            wgpu_state
+                .renderer
+                .write()
+                .callback_resources
+                .insert(renderer);
+            state_vp.pakai_wgpu_kanvas = true;
+            state_ui.tambah_log(
+                "GFX",
+                "WGPU straight-alpha canvas renderer initialized (DX12 / Vulkan).".to_string(),
+            );
         }
 
         Self {

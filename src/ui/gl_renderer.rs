@@ -35,7 +35,7 @@ pub struct RendererKanvasGl {
     vbo: glow::Buffer,
     ebo: glow::Buffer,
     vao: Option<glow::VertexArray>,
-    u_ukuran_layar: Option<glow::UniformLocation>,
+    u_viewport_points: Option<glow::UniformLocation>,
     u_tekstur: Option<glow::UniformLocation>,
     a_pos: u32,
     a_uv: u32,
@@ -46,7 +46,7 @@ pub struct RendererKanvasGl {
 
 const VERTEX_SHADER_GL110: &str = r#"
 #version 110
-uniform vec2 u_ukuran_layar;
+uniform vec4 u_viewport_points;
 attribute vec2 a_pos;
 attribute vec2 a_uv;
 attribute vec4 a_color;
@@ -54,8 +54,8 @@ varying vec2 v_uv;
 varying vec4 v_color;
 void main() {
     vec2 ndc = vec2(
-        (a_pos.x / u_ukuran_layar.x) * 2.0 - 1.0,
-        1.0 - (a_pos.y / u_ukuran_layar.y) * 2.0
+        ((a_pos.x - u_viewport_points.x) / u_viewport_points.z) * 2.0 - 1.0,
+        1.0 - ((a_pos.y - u_viewport_points.y) / u_viewport_points.w) * 2.0
     );
     gl_Position = vec4(ndc, 0.0, 1.0);
     v_uv = a_uv;
@@ -117,7 +117,7 @@ impl RendererKanvasGl {
                 .map_err(|e| format!("Gagal create_buffer EBO: {e}"))?;
             let vao = gl.create_vertex_array().ok();
 
-            let u_ukuran_layar = gl.get_uniform_location(program, "u_ukuran_layar");
+            let u_viewport_points = gl.get_uniform_location(program, "u_viewport_points");
             let u_tekstur = gl.get_uniform_location(program, "u_tekstur");
             let a_pos = gl.get_attrib_location(program, "a_pos").unwrap_or(0);
             let a_uv = gl.get_attrib_location(program, "a_uv").unwrap_or(1);
@@ -128,7 +128,7 @@ impl RendererKanvasGl {
                 vbo,
                 ebo,
                 vao,
-                u_ukuran_layar,
+                u_viewport_points,
                 u_tekstur,
                 a_pos,
                 a_uv,
@@ -203,12 +203,12 @@ impl RendererKanvasGl {
     pub fn gambar_daftar_layer(
         &self,
         gl: &glow::Context,
-        ukuran_layar_points: [f32; 2],
+        viewport_points: [f32; 4],
         daftar_gambar: &[PerintahGambarLayerGl],
     ) {
         if daftar_gambar.is_empty()
-            || ukuran_layar_points[0] <= 0.0
-            || ukuran_layar_points[1] <= 0.0
+            || viewport_points[2] <= 0.0
+            || viewport_points[3] <= 0.0
         {
             return;
         }
@@ -225,8 +225,14 @@ impl RendererKanvasGl {
             gl.disable(glow::CULL_FACE);
             gl.disable(glow::DEPTH_TEST);
 
-            if let Some(ref loc) = self.u_ukuran_layar {
-                gl.uniform_2_f32(Some(loc), ukuran_layar_points[0], ukuran_layar_points[1]);
+            if let Some(ref loc) = self.u_viewport_points {
+                gl.uniform_4_f32(
+                    Some(loc),
+                    viewport_points[0],
+                    viewport_points[1],
+                    viewport_points[2],
+                    viewport_points[3],
+                );
             }
             if let Some(ref loc) = self.u_tekstur {
                 gl.uniform_1_i32(Some(loc), 0);
