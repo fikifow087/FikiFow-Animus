@@ -1,5 +1,7 @@
-use serde::{Deserialize, Serialize};
+use crate::model::kompresi_gambar::{dari_base64, decode_png, encode_png, ke_base64};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
 
 /// Kategori folder utama yang tidak dapat dihapus (Immutable Root Folders).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -112,15 +114,131 @@ impl MaskAlfa {
 }
 
 /// Data gambar raster (piksel_rgba ditahan di RAM agar tekstur bisa di-upload ulang saat filter Viewport berubah).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+///
+/// Serialisasi disesuaikan agar file `.animus_rig` kecil: piksel di-encode PNG lalu
+/// ditulis sebagai Base64 (`png_base64`) dan `mask_alfa` tidak ikut disimpan (dibangun
+/// ulang dari piksel saat Load). `cache_png` menyimpan byte PNG terkompresi agar Save
+/// kedua dan seterusnya tidak perlu meng-encode ulang layer yang gambarnya tidak berubah.
+#[derive(Debug)]
 pub struct DataGambarLayer {
     pub lebar: u32,
     pub tinggi: u32,
     /// Piksel RGBA8 (opsional; ditahan agar `View > Smoothing` bisa membangun ulang tekstur)
     pub piksel_rgba: Option<Vec<u8>>,
     /// Mask alpha kecil (<=128x128) yang tetap disimpan di RAM untuk Auto Mesh contour tracing.
-    #[serde(default)]
     pub mask_alfa: Option<MaskAlfa>,
+    /// Cache byte PNG terkompresi (tidak diserialisasi, dibagi antar clone).
+    cache_png: Arc<Mutex<Option<Arc<Vec<u8>>>>>,
+}
+
+impl Clone for DataGambarLayer {
+    fn clone(&self) -> Self {
+        Self {
+            lebar: self.lebar,
+            tinggi: self.tinggi,
+            piksel_rgba: self.piksel_rgba.clone(),
+            mask_alfa: self.mask_alfa.clone(),
+            // Cache dibagi, bukan disalin: clone tidak memaksa encode PNG ulang.
+            cache_png: Arc::clone(&self.cache_png),
+        }
+    }
+}
+
+impl DataGambarLayer {
+    /// Membuat data gambar baru dan langsung menyiapkan `mask_alfa` (<=128x128).
+    pub fn baru(lebar: u32, tinggi: u32, piksel_rgba: Vec<u8>) -> Self {
+        let mask_alfa = Some(MaskAlfa::dari_rgba(&piksel_rgba, lebar, tinggi));
+        Self {
+            lebar,
+            tinggi,
+            piksel_rgba: Some(piksel_rgba),
+            mask_alfa,
+            cache_png: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    /// Byte PNG terkompresi milik layer ini (di-cache setelah encode pertama).
+    /// `Ok(None)` bila layer memang tidak menyimpan buffer piksel.
+    pub fn png_terkompresi(&self) -> Result<Option<Arc<Vec<u8>>>, String> {
+        let Some(ref piksel) = self.piksel_rgba else {
+            return Ok(None);
+        };
+        if let Some(cache) = self.cache_png.lock().unwrap().as_ref() {
+            return Ok(Some(Arc::clone(cache)));
+        }
+        let png = Arc::new(encode_png(piksel, self.lebar, self.tinggi)?);
+        *self.cache_png.lock().unwrap() = Some(Arc::clone(&png));
+        Ok(Some(png))
+    }
+
+    /// `true` bila byte PNG sudah tersedia di cache (Save ulang selesai instan).
+    pub fn punya_cache_png(&self) -> bool {
+        self.cache_png.lock().unwrap().is_some()
+    }
+}
+
+impl Serialize for DataGambarLayer {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let png = self.png_terkompresi().map_err(serde::ser::Error::custom)?;
+        let mut state = serializer.serialize_struct("DataGambarLayer", 3)?;
+        state.serialize_field("lebar", &self.lebar)?;
+        state.serialize_field("tinggi", &self.tinggi)?;
+        if let Some(png) = png {
+            state.serialize_field("png_base64", &ke_base64(&png))?;
+        }
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for DataGambarLayer {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Mentah {
+            #[serde(default)]
+            lebar: u32,
+            #[serde(default)]
+            tinggi: u32,
+            /// Format baru: PNG terkompresi dalam Base64.
+            #[serde(default)]
+            png_base64: Option<String>,
+            /// Kompatibilitas mundur: array RGBA mentah di JSON (file `.animus_rig` lama).
+            #[serde(default)]
+            piksel_rgba: Option<Vec<u8>>,
+            #[serde(default)]
+            mask_alfa: Option<MaskAlfa>,
+        }
+
+        let mentah = Mentah::deserialize(deserializer)?;
+        let mut data = Self {
+            lebar: mentah.lebar,
+            tinggi: mentah.tinggi,
+            piksel_rgba: None,
+            mask_alfa: mentah.mask_alfa,
+            cache_png: Arc::new(Mutex::new(None)),
+        };
+
+        if let Some(teks) = mentah.png_base64 {
+            let bytes = dari_base64(&teks)
+                .ok_or_else(|| serde::de::Error::custom("Layer image has invalid Base64 data"))?;
+            let (lebar, tinggi, piksel) =
+                decode_png(&bytes).map_err(serde::de::Error::custom)?;
+            data.lebar = lebar;
+            data.tinggi = tinggi;
+            data.piksel_rgba = Some(piksel);
+            *data.cache_png.lock().unwrap() = Some(Arc::new(bytes));
+        } else if let Some(piksel) = mentah.piksel_rgba {
+            data.piksel_rgba = Some(piksel);
+        }
+
+        // `mask_alfa` tidak ikut disimpan; bangun ulang dari piksel agar Auto Mesh tetap bekerja.
+        if data.mask_alfa.is_none() {
+            if let Some(ref piksel) = data.piksel_rgba {
+                data.mask_alfa = Some(MaskAlfa::dari_rgba(piksel, data.lebar, data.tinggi));
+            }
+        }
+        Ok(data)
+    }
 }
 
 /// Satu node/layer di dalam sistem Hierarchy.

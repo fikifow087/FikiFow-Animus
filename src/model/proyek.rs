@@ -3,7 +3,9 @@ use crate::model::{
     JenisAutoPrefix, KategoriRoot, NodeHierarki, PinSpline, TipeNode,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::path::Path;
 
 /// Mode kerja utama pada top toolbar (terinspirasi dari persona bar Affinity v3).
@@ -27,6 +29,10 @@ pub struct DataSimpananRig {
     pub daftar_bone: Vec<DataBone>,
     pub daftar_warp_deformer: Vec<DataWarpDeformer>,
     pub daftar_spline_deformer: Vec<DataSplineDeformer>,
+    /// Keyframe & timeline ikut disimpan agar indikator Unsaved Changes tidak berbohong
+    /// setelah user mengedit Dopesheet. `default` menjaga file `.animus_rig` lama tetap terbaca.
+    #[serde(default)]
+    pub dopesheet: DataDopesheet,
 }
 
 /// Format file simpanan khusus Animating Mode (hanya data animasi & keyframe).
@@ -101,6 +107,84 @@ impl ProyekAnimus {
             .cari_node(id_unik)
             .or_else(|| self.folder_bone.cari_node(id_unik))
             .or_else(|| self.folder_warp_deformer.cari_node(id_unik))
+    }
+
+    /// Sidik (hash) isi proyek **tanpa** buffer piksel layer.
+    ///
+    /// Dipakai indikator Unsaved Changes: selama sidik ini sama dengan sidik saat
+    /// terakhir disimpan, proyek dianggap bersih. Buffer piksel tidak ikut di-hash
+    /// (bisa puluhan MB) — impor PSD tetap terdeteksi karena ID & dimensi layer berubah.
+    pub fn sidik_keadaan(&self) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        self.nama_dokumen.hash(&mut hasher);
+        self.lebar_kanvas.hash(&mut hasher);
+        self.tinggi_kanvas.hash(&mut hasher);
+        std::mem::discriminant(&self.mode_kerja).hash(&mut hasher);
+        hash_node_hierarki(&mut hasher, &self.folder_character);
+        hash_node_hierarki(&mut hasher, &self.folder_bone);
+        hash_node_hierarki(&mut hasher, &self.folder_warp_deformer);
+
+        // `HashMap` tidak berurutan → urutkan ID agar sidik stabil antar frame.
+        let mut id_mesh: Vec<&String> = self.peta_mesh.keys().collect();
+        id_mesh.sort();
+        for id in id_mesh {
+            let mesh = &self.peta_mesh[id];
+            id.hash(&mut hasher);
+            hash_f32(&mut hasher, mesh.lebar_layer);
+            hash_f32(&mut hasher, mesh.tinggi_layer);
+            for v in &mesh.daftar_vertex {
+                hash_titik(&mut hasher, &v.posisi_awal);
+                hash_titik(&mut hasher, &v.posisi_saat_ini);
+            }
+            for t in &mesh.daftar_segitiga {
+                t.indeks.hash(&mut hasher);
+            }
+        }
+
+        for bone in &self.daftar_bone {
+            bone.id_unik.hash(&mut hasher);
+            hash_titik(&mut hasher, &bone.posisi_pangkal);
+            hash_f32(&mut hasher, bone.panjang);
+            hash_f32(&mut hasher, bone.rotasi_lokal_derajat);
+            hash_titik(&mut hasher, &bone.target_ik.posisi_target);
+            for layer in &bone.daftar_layer_terikat {
+                layer.hash(&mut hasher);
+            }
+        }
+
+        for warp in &self.daftar_warp_deformer {
+            warp.id_unik.hash(&mut hasher);
+            hash_f32(&mut hasher, warp.opasitas_persen);
+            hash_titik(&mut hasher, &warp.posisi_pusat);
+            hash_f32(&mut hasher, warp.lebar);
+            hash_f32(&mut hasher, warp.tinggi);
+            for titik in &warp.titik_kontrol {
+                hash_titik(&mut hasher, titik);
+            }
+            for layer in &warp.daftar_layer_terikat {
+                layer.hash(&mut hasher);
+            }
+        }
+
+        for spline in &self.daftar_spline_deformer {
+            spline.id_layer_mesh.hash(&mut hasher);
+            for pin in &spline.daftar_pin {
+                pin.id_unik.hash(&mut hasher);
+                hash_titik(&mut hasher, &pin.posisi_saat_ini);
+            }
+        }
+
+        self.dopesheet.total_frame.hash(&mut hasher);
+        for track in &self.dopesheet.daftar_track {
+            track.id_target.hash(&mut hasher);
+            track.nama_properti.hash(&mut hasher);
+            for keyframe in &track.daftar_keyframe {
+                keyframe.frame.hash(&mut hasher);
+                hash_f32(&mut hasher, keyframe.nilai);
+            }
+        }
+
+        hasher.finish()
     }
 
     /// Mencari node secara mutable di mana saja dalam ketiga root folder.
@@ -453,6 +537,7 @@ impl ProyekAnimus {
             daftar_bone: self.daftar_bone.clone(),
             daftar_warp_deformer: self.daftar_warp_deformer.clone(),
             daftar_spline_deformer: self.daftar_spline_deformer.clone(),
+            dopesheet: self.dopesheet.clone(),
         };
         let json = serde_json::to_string_pretty(&data).map_err(|e| e.to_string())?;
         std::fs::write(jalur, json).map_err(|e| e.to_string())
@@ -472,6 +557,7 @@ impl ProyekAnimus {
         self.daftar_bone = data.daftar_bone;
         self.daftar_warp_deformer = data.daftar_warp_deformer;
         self.daftar_spline_deformer = data.daftar_spline_deformer;
+        self.dopesheet = data.dopesheet;
         Ok(())
     }
 
@@ -492,5 +578,156 @@ impl ProyekAnimus {
         let data: DataSimpananAnimasi = serde_json::from_str(&isi).map_err(|e| e.to_string())?;
         self.dopesheet = data.dopesheet;
         Ok(())
+    }
+}
+
+/// Men-hash satu field `f32` lewat bit-nya (agar stabil & tidak peduli `NaN`).
+fn hash_f32<H: Hasher>(hasher: &mut H, nilai: f32) {
+    nilai.to_bits().hash(hasher);
+}
+
+fn hash_titik<H: Hasher>(hasher: &mut H, titik: &[f32; 2]) {
+    hash_f32(hasher, titik[0]);
+    hash_f32(hasher, titik[1]);
+}
+
+fn hash_node_hierarki<H: Hasher>(hasher: &mut H, node: &NodeHierarki) {
+    node.id_unik.hash(hasher);
+    std::mem::discriminant(&node.tipe).hash(hasher);
+    node.terlihat.hash(hasher);
+    node.terkunci.hash(hasher);
+    hash_f32(hasher, node.opasitas_persen);
+    hash_titik(hasher, &node.transformasi.posisi);
+    hash_f32(hasher, node.transformasi.rotasi_derajat);
+    hash_titik(hasher, &node.transformasi.skala);
+    if let Some(ref awal) = node.state_awal {
+        hash_titik(hasher, &awal.transformasi.posisi);
+        hash_f32(hasher, awal.transformasi.rotasi_derajat);
+        hash_titik(hasher, &awal.transformasi.skala);
+        for titik in &awal.titik_vertex_awal {
+            hash_titik(hasher, titik);
+        }
+        for titik in &awal.titik_kontrol_warp_awal {
+            hash_titik(hasher, titik);
+        }
+    }
+    for id_mask in &node.daftar_clipping_mask {
+        id_mask.hash(hasher);
+    }
+    if let Some(ref gambar) = node.data_gambar {
+        gambar.lebar.hash(hasher);
+        gambar.tinggi.hash(hasher);
+    }
+    for anak in &node.daftar_anak {
+        hash_node_hierarki(hasher, anak);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ProyekAnimus;
+    use crate::model::{DataGambarLayer, NodeHierarki, TipeNode};
+
+    fn gambar_uji(lebar: u32, tinggi: u32) -> DataGambarLayer {
+        let mut rgba = vec![0u8; (lebar * tinggi * 4) as usize];
+        for y in 0..tinggi {
+            for x in 0..lebar {
+                let idx = ((y * lebar + x) * 4) as usize;
+                rgba[idx] = (x * 3) as u8;
+                rgba[idx + 1] = (y * 5) as u8;
+                rgba[idx + 2] = 90;
+                rgba[idx + 3] = if (x + y) % 7 == 0 { 0 } else { 255 };
+            }
+        }
+        DataGambarLayer::baru(lebar, tinggi, rgba)
+    }
+
+    #[test]
+    fn uji_simpan_dan_muat_rig_memulihkan_gambar_dan_file_kecil() {
+        let akar = std::env::temp_dir().join(format!(
+            "fikifow_uji_rig_{}_{}",
+            std::process::id(),
+            chrono::Local::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        std::fs::create_dir_all(&akar).unwrap();
+        let jalur = akar.join("uji.animus_rig");
+
+        let mut proyek = ProyekAnimus::baru("Uji Simpan");
+        let mut node = NodeHierarki::buat_node_baru("Head".to_string(), TipeNode::RasterLayer);
+        node.data_gambar = Some(gambar_uji(64, 64));
+        proyek.folder_character.daftar_anak.push(node);
+
+        // Save pertama: meng-encode PNG dan menyimpan cache byte terkompresi.
+        proyek.simpan_rig_ke_file(&jalur).expect("Save harus berhasil");
+        let ukuran = std::fs::metadata(&jalur).unwrap().len();
+        let node_disk = proyek.folder_character.cari_node("Head").unwrap();
+        let gambar_disk = node_disk.data_gambar.as_ref().unwrap();
+        assert!(
+            gambar_disk.punya_cache_png(),
+            "Save pertama harus mengisi cache PNG"
+        );
+
+        // File harus jauh lebih kecil dari array RGBA mentah (64*64*4 byte ≈ 16 KB).
+        assert!(
+            ukuran < 16 * 1024,
+            "file .animus_rig harus terkompresi, ukuran aktual {ukuran} byte"
+        );
+        let isi = std::fs::read_to_string(&jalur).unwrap();
+        assert!(
+            isi.contains("png_base64") && !isi.contains("piksel_rgba"),
+            "layer harus disimpan sebagai PNG Base64, bukan array integer mentah"
+        );
+        assert!(
+            !isi.contains("mask_alfa"),
+            "mask_alfa tidak perlu disimpan (dibangun ulang saat Load)"
+        );
+
+        // Save kedua harus memakai cache (byte PNG sama) dan tetap kecil.
+        proyek.simpan_rig_ke_file(&jalur).expect("Save kedua harus berhasil");
+        assert!(gambar_disk.punya_cache_png());
+
+        let mut dimuat = ProyekAnimus::baru("Kosong");
+        dimuat.muat_rig_dari_file(&jalur).expect("Load harus berhasil");
+
+        let gambar_baru = dimuat
+            .folder_character
+            .cari_node("Head")
+            .and_then(|n| n.data_gambar.as_ref())
+            .expect("gambar layer harus pulih setelah Load");
+        assert_eq!((gambar_baru.lebar, gambar_baru.tinggi), (64, 64));
+        assert_eq!(
+            gambar_baru.piksel_rgba.as_deref(),
+            gambar_disk.piksel_rgba.as_deref(),
+            "piksel RGBA harus identik setelah Save & Load"
+        );
+        assert_eq!(
+            gambar_baru.mask_alfa.as_ref().map(|m| m.alfa.clone()),
+            gambar_disk.mask_alfa.as_ref().map(|m| m.alfa.clone()),
+            "mask_alfa harus dibangun ulang identik saat Load"
+        );
+        assert!(
+            gambar_baru.punya_cache_png(),
+            "file yang dimuat harus membawa cache PNG agar Save berikutnya instan"
+        );
+
+        std::fs::remove_dir_all(&akar).ok();
+    }
+
+    #[test]
+    fn uji_sidik_berubah_saat_proyek_diedit() {
+        let mut proyek = ProyekAnimus::baru("Sidik");
+        let mut node = NodeHierarki::buat_node_baru("Head".to_string(), TipeNode::RasterLayer);
+        node.data_gambar = Some(gambar_uji(8, 8));
+        proyek.folder_character.daftar_anak.push(node);
+
+        let sidik_awal = proyek.sidik_keadaan();
+        assert_eq!(sidik_awal, proyek.sidik_keadaan(), "sidik harus stabil");
+
+        proyek
+            .folder_character
+            .cari_node_mut("Head")
+            .unwrap()
+            .opasitas_persen = 42.0;
+        assert_ne!(sidik_awal, proyek.sidik_keadaan(), "edit harus menandai dirty");
     }
 }

@@ -1,6 +1,7 @@
 pub mod animasi;
 pub mod deformer;
 pub mod hierarki;
+pub mod kompresi_gambar;
 pub mod mesh;
 pub mod proyek;
 pub mod tulang;

@@ -151,7 +151,12 @@ pub fn gambar_viewport(
     // Tab Judul Dokumen + Zoom %
     painter.rect_filled(rect_tab, 0.0, palet.tab);
     let persentase_zoom = (state_vp.zoom * 100.0).round() as i32;
-    let judul_tab = format!("{} @ {}%", proyek.nama_dokumen, persentase_zoom);
+    // Tanda `*` menandakan ada perubahan yang belum disimpan (Unsaved Changes).
+    let tanda_belum_simpan = if state_ui.belum_disimpan { "*" } else { "" };
+    let judul_tab = format!(
+        "{}{} @ {}%",
+        proyek.nama_dokumen, tanda_belum_simpan, persentase_zoom
+    );
     painter.text(
         Pos2::new(rect_tab.min.x + 10.0, rect_tab.center().y),
         egui::Align2::LEFT_CENTER,

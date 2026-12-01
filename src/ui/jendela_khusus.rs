@@ -222,6 +222,9 @@ pub fn gambar_jendela_khusus(
                 Ok(data_hasil) => {
                     let ringkasan = terapkan_hasil_impor_psd(proyek, data_hasil);
                     state_ui.perlu_reset_cache_tekstur = true;
+                    // Impor PSD = dokumen baru: lepas file `.animus_rig` aktif agar Save
+                    // berikutnya membuka File Explorer, bukan menimpa proyek lama.
+                    state_ui.reset_jalur_rig = true;
                     state_ui.tambah_log(
                         "PSD",
                         format!(

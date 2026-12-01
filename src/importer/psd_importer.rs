@@ -1,6 +1,6 @@
 use crate::debug_log::tulis_log_file;
 use crate::model::{
-    DataGambarLayer, MaskAlfa, NodeHierarki, ProyekAnimus, StateAwal, TipeNode, Transformasi2D,
+    DataGambarLayer, NodeHierarki, ProyekAnimus, StateAwal, TipeNode, Transformasi2D,
 };
 use psd::Psd;
 use rand::distributions::Alphanumeric;
@@ -337,13 +337,7 @@ pub fn parse_file_psd(
                     tutupi_kanvas =
                         tw_asli > (lebar_kanvas * 3 / 4) && th_asli > (tinggi_kanvas * 3 / 4);
                     total_byte_piksel += piksel_tex.len();
-                    let mask_alfa = Some(MaskAlfa::dari_rgba(&piksel_tex, tw_tex, th_tex));
-                    data_gambar = Some(DataGambarLayer {
-                        lebar: tw_tex,
-                        tinggi: th_tex,
-                        piksel_rgba: Some(piksel_tex),
-                        mask_alfa,
-                    });
+                    data_gambar = Some(DataGambarLayer::baru(tw_tex, th_tex, piksel_tex));
                 }
             }
             drop(rgba_penuh);

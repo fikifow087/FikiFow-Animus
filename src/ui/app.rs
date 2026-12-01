@@ -1,7 +1,7 @@
 use crate::mcp::mulai_listener_mcp_tcp;
 use crate::model::{ModeKerja, ProyekAnimus};
 use crate::preferensi::{
-    inisialisasi_folder_preferensi, JenisTema, KonfigurasiTema, PengaturanAplikasi,
+    baca_tombol, inisialisasi_folder_preferensi, JenisTema, KonfigurasiTema, PengaturanAplikasi,
     PenyaringTampilan,
 };
 use crate::ui::dopesheet_panel::gambar_panel_dopesheet;
@@ -14,7 +14,7 @@ use crate::ui::viewport::{gambar_viewport, StateViewport};
 use crate::ui::wgpu_renderer::RendererKanvasWgpu;
 use crate::ui::StateAntarmuka;
 use egui::{Color32, RichText, Rounding, Stroke};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 /// Aplikasi utama FIKIFOW Animus (v0.1 Prototype).
@@ -28,6 +28,12 @@ pub struct AplikasiAnimus {
     pub akar_proyek: PathBuf,
     /// Tema yang visualnya terakhir dipasang ke egui (deteksi perubahan tema).
     tema_terpasang: Option<JenisTema>,
+    /// Path file `.animus_rig` aktif: `Save` menimpa file ini tanpa membuka File Explorer.
+    jalur_file_rig_aktif: Option<PathBuf>,
+    /// Sidik isi proyek saat terakhir disimpan / dimuat (baseline indikator Unsaved).
+    sidik_tersimpan: u64,
+    /// Judul window terakhir yang dikirim ke OS (agar tidak di-set setiap frame).
+    judul_terakhir: Option<String>,
 }
 
 impl AplikasiAnimus {
@@ -89,6 +95,8 @@ impl AplikasiAnimus {
             );
         }
 
+        let sidik_awal = proyek_bersama.lock().unwrap().sidik_keadaan();
+
         Self {
             proyek_bersama,
             state_vp,
@@ -100,6 +108,9 @@ impl AplikasiAnimus {
             // Sengaja `None` agar frame pertama memasang ulang tema setelah eframe selesai
             // menyiapkan context (mencegah sisa visual tema sistem).
             tema_terpasang: None,
+            jalur_file_rig_aktif: None,
+            sidik_tersimpan: sidik_awal,
+            judul_terakhir: None,
         }
     }
 
@@ -107,6 +118,96 @@ impl AplikasiAnimus {
         match self.pengaturan.tema_aktif {
             JenisTema::Dark => &self.tema_dark,
             JenisTema::Light => &self.tema_light,
+        }
+    }
+
+    /// Menandai proyek sebagai tersimpan (baseline indikator Unsaved Changes).
+    fn tandai_tersimpan(&mut self, proyek: &ProyekAnimus) {
+        self.sidik_tersimpan = proyek.sidik_keadaan();
+        self.state_ui.belum_disimpan = false;
+    }
+
+    /// `File > Save Rig`: menimpa file aktif tanpa File Explorer; dialog hanya bila belum ada file.
+    fn simpan_rig(&mut self, proyek: &ProyekAnimus) {
+        match self.jalur_file_rig_aktif.clone() {
+            Some(jalur) => self.tulis_rig(proyek, jalur),
+            None => self.simpan_rig_sebagai(proyek),
+        }
+    }
+
+    /// `File > Save Rig As...`: selalu membuka File Explorer untuk memilih file baru.
+    fn simpan_rig_sebagai(&mut self, proyek: &ProyekAnimus) {
+        let mut dialog = rfd::FileDialog::new().add_filter("Animus Rig", &["animus_rig"]);
+        if let Some(induk) = self.jalur_file_rig_aktif.as_ref().and_then(|p| p.parent()) {
+            dialog = dialog.set_directory(induk);
+        }
+        if let Some(jalur) = dialog.save_file() {
+            self.tulis_rig(proyek, jalur);
+        }
+    }
+
+    /// Menulis file `.animus_rig` (layer yang gambarnya tidak berubah memakai cache PNG).
+    fn tulis_rig(&mut self, proyek: &ProyekAnimus, jalur: PathBuf) {
+        match proyek.simpan_rig_ke_file(&jalur) {
+            Ok(_) => {
+                self.state_ui
+                    .tambah_log("SAVE", format!("Saved Rig to {:?}", jalur));
+                self.jalur_file_rig_aktif = Some(jalur);
+                self.tandai_tersimpan(proyek);
+            }
+            Err(e) => self.state_ui.tambah_log("ERROR", e),
+        }
+    }
+
+    /// `File > Load Rig...`: memilih file lalu memuatnya.
+    fn muat_rig(&mut self, ctx: &egui::Context, proyek: &mut ProyekAnimus) {
+        let mut dialog = rfd::FileDialog::new().add_filter("Animus Rig", &["animus_rig"]);
+        if let Some(induk) = self.jalur_file_rig_aktif.as_ref().and_then(|p| p.parent()) {
+            dialog = dialog.set_directory(induk);
+        }
+        if let Some(jalur) = dialog.pick_file() {
+            self.muat_rig_dari(&jalur, ctx, proyek);
+        }
+    }
+
+    /// Memuat proyek dari path tertentu lalu menjadikannya file aktif.
+    fn muat_rig_dari(&mut self, jalur: &Path, ctx: &egui::Context, proyek: &mut ProyekAnimus) {
+        match proyek.muat_rig_dari_file(jalur) {
+            Ok(_) => {
+                // Reset dirty flag tekstur (cache GPU + `semua_tekstur_siap`) lalu minta repaint,
+                // supaya layer dari file ikut di-upload & dirender.
+                self.state_ui.perlu_reset_cache_tekstur = true;
+                self.jalur_file_rig_aktif = Some(jalur.to_path_buf());
+                self.tandai_tersimpan(proyek);
+                self.state_ui
+                    .tambah_log("LOAD", format!("Loaded Rig from {:?}", jalur));
+            }
+            Err(e) => self.state_ui.tambah_log("ERROR", e),
+        }
+        ctx.request_repaint();
+    }
+
+    /// Menjalankan keybind global (Save / Save As / Load) dari Preferences.
+    fn jalankan_keybind(&mut self, ctx: &egui::Context, proyek: &mut ProyekAnimus) {
+        // Jangan konsumsi shortcut saat jendela Preferences terbuka (mode rekam keybind),
+        // atau saat user sedang mengetik di TextEdit.
+        if self.state_ui.tampilkan_preferensi
+            || self.state_ui.keybind_merekam.is_some()
+            || ctx.wants_keyboard_input()
+        {
+            return;
+        }
+        let kandidat = self.pengaturan.keybinds.semua_tombol_terpakai();
+        let (ditahan, baru) = baca_tombol(ctx, self.state_ui.keybind_modifier_sebelum, &kandidat);
+        if baru.is_empty() {
+            return;
+        }
+        if self.pengaturan.keybinds.simpan_sebagai.cocok(&ditahan, &baru) {
+            self.simpan_rig_sebagai(proyek);
+        } else if self.pengaturan.keybinds.simpan_rig.cocok(&ditahan, &baru) {
+            self.simpan_rig(proyek);
+        } else if self.pengaturan.keybinds.muat_rig.cocok(&ditahan, &baru) {
+            self.muat_rig(ctx, proyek);
         }
     }
 }
@@ -131,7 +232,26 @@ impl eframe::App for AplikasiAnimus {
         }
 
         let dt = ctx.input(|i| i.stable_dt).min(0.1);
-        let mut proyek = self.proyek_bersama.lock().unwrap();
+        // Pinjam `Arc` dulu (bukan `self`) agar guard proyek tidak memblokir `&mut self`
+        // saat keybind memanggil aksi Save / Load.
+        let proyek_bersama = Arc::clone(&self.proyek_bersama);
+        let mut proyek = proyek_bersama.lock().unwrap();
+
+        self.jalankan_keybind(ctx, &mut proyek);
+
+        // Indikator Unsaved Changes: bandingkan isi proyek dengan versi tersimpan.
+        self.state_ui.belum_disimpan = proyek.sidik_keadaan() != self.sidik_tersimpan;
+
+        // Judul window: `<Dokumen>*` saat ada perubahan yang belum disimpan.
+        let judul_window = format!(
+            "{}{} - FIKIFOW Animus",
+            proyek.nama_dokumen,
+            if self.state_ui.belum_disimpan { "*" } else { "" }
+        );
+        if self.judul_terakhir.as_deref() != Some(judul_window.as_str()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(judul_window.clone()));
+            self.judul_terakhir = Some(judul_window);
+        }
 
         // Top Toolbar: Menu + Persona Capsule Buttons (Rigging & Animating) bergaya Affinity v3
         egui::TopBottomPanel::top("top_toolbar")
@@ -141,7 +261,10 @@ impl eframe::App for AplikasiAnimus {
                     ui.menu_button("File", |ui| {
                         if ui.button("New Project").clicked() {
                             *proyek = ProyekAnimus::baru("Untitled Project - FIKIFOW");
+                            self.jalur_file_rig_aktif = None;
+                            self.tandai_tersimpan(&proyek);
                             self.state_vp.tekstur_cache.clear();
+                            self.state_ui.perlu_reset_cache_tekstur = true;
                             self.state_ui.tambah_log("FILE", "Created new blank project.");
                             ui.close_menu();
                         }
@@ -150,37 +273,35 @@ impl eframe::App for AplikasiAnimus {
                             ui.close_menu();
                         }
                         ui.separator();
-                        if ui.button("Save Rig (.animus_rig)").clicked() {
-                            if let Some(p) = rfd::FileDialog::new()
-                                .add_filter("Animus Rig", &["animus_rig"])
-                                .save_file()
-                            {
-                                match proyek.simpan_rig_ke_file(&p) {
-                                    Ok(_) => self
-                                        .state_ui
-                                        .tambah_log("SAVE", format!("Saved Rig to {:?}", p)),
-                                    Err(e) => self.state_ui.tambah_log("ERROR", e),
-                                }
-                            }
+                        let petunjuk_simpan = self.pengaturan.keybinds.simpan_rig.ringkasan();
+                        let hover_simpan = if petunjuk_simpan.is_empty() {
+                            "Save to the active .animus_rig file".to_string()
+                        } else {
+                            format!(
+                                "Save to the active .animus_rig file ({})",
+                                petunjuk_simpan
+                            )
+                        };
+                        if ui.button("Save Rig").on_hover_text(hover_simpan).clicked() {
+                            self.simpan_rig(&proyek);
                             ui.close_menu();
                         }
-                        if ui.button("Load Rig (.animus_rig)").clicked() {
-                            if let Some(p) = rfd::FileDialog::new()
-                                .add_filter("Animus Rig", &["animus_rig"])
-                                .pick_file()
-                            {
-                                match proyek.muat_rig_dari_file(&p) {
-                                    Ok(_) => {
-                                        // Reset dirty flag tekstur (cache GPU + `semua_tekstur_siap`) lalu
-                                        // minta repaint, supaya layer terbaru dari file ikut di-upload & dirender.
-                                        self.state_ui.perlu_reset_cache_tekstur = true;
-                                        self.state_ui
-                                            .tambah_log("LOAD", format!("Loaded Rig from {:?}", p));
-                                    }
-                                    Err(e) => self.state_ui.tambah_log("ERROR", e),
-                                }
-                                ctx.request_repaint();
-                            }
+                        if ui
+                            .button("Save Rig As...")
+                            .on_hover_text("Save to a new .animus_rig file (always asks for a location)")
+                            .clicked()
+                        {
+                            self.simpan_rig_sebagai(&proyek);
+                            ui.close_menu();
+                        }
+                        let petunjuk_muat = self.pengaturan.keybinds.muat_rig.ringkasan();
+                        let hover_muat = if petunjuk_muat.is_empty() {
+                            "Load a .animus_rig file".to_string()
+                        } else {
+                            format!("Load a .animus_rig file ({})", petunjuk_muat)
+                        };
+                        if ui.button("Load Rig...").on_hover_text(hover_muat).clicked() {
+                            self.muat_rig(ctx, &mut proyek);
                             ui.close_menu();
                         }
                         ui.separator();
@@ -325,6 +446,18 @@ impl eframe::App for AplikasiAnimus {
                         if ui.small_button("Console (F1)").clicked() {
                             self.state_ui.tampilkan_konsol_f1 = !self.state_ui.tampilkan_konsol_f1;
                         }
+                        // Status badge: apakah proyek punya perubahan yang belum disimpan.
+                        let (teks_status, warna_status) = if self.state_ui.belum_disimpan {
+                            ("Unsaved*", Color32::from_rgb(240, 190, 70))
+                        } else {
+                            ("Saved", Color32::from_rgb(120, 200, 140))
+                        };
+                        ui.label(
+                            RichText::new(teks_status)
+                                .small()
+                                .strong()
+                                .color(warna_status),
+                        );
                         ui.label(
                             RichText::new(format!("MCP :{}", self.pengaturan.port_mcp))
                                 .small()
@@ -390,6 +523,17 @@ impl eframe::App for AplikasiAnimus {
             &mut self.pengaturan,
             &self.akar_proyek,
         );
+
+        // PSD baru selesai diimpor → proyek berstatus dokumen baru (Save berikutnya membuka dialog).
+        if self.state_ui.reset_jalur_rig {
+            self.state_ui.reset_jalur_rig = false;
+            self.jalur_file_rig_aktif = None;
+            ctx.request_repaint();
+        }
+
+        // Status modifier frame ini untuk mendeteksi penekanan Ctrl / Shift / Alt berikutnya.
+        self.state_ui.keybind_modifier_sebelum =
+            ctx.input(|i| (i.modifiers.ctrl, i.modifiers.shift, i.modifiers.alt));
 
         if proyek.dopesheet.sedang_diputar {
             ctx.request_repaint();

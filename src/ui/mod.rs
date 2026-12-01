@@ -1,4 +1,5 @@
 use crate::importer::DataHasilImporPsd;
+use crate::preferensi::AksiKeybind;
 use std::sync::{Arc, Mutex};
 
 pub mod app;
@@ -53,6 +54,16 @@ pub struct StateAntarmuka {
     pub hasil_impor_psd_async: Arc<Mutex<Option<Result<DataHasilImporPsd, String>>>>,
     /// Flag: set ke true setelah PSD berhasil diimpor agar viewport mereset dirty flag tekstur.
     pub perlu_reset_cache_tekstur: bool,
+    /// Indikator Unsaved Changes: true selama isi proyek berbeda dari versi tersimpan.
+    pub belum_disimpan: bool,
+    /// Flag: PSD baru selesai diimpor → path file rig aktif harus dilepas (proyek baru).
+    pub reset_jalur_rig: bool,
+    /// Tab aktif di jendela Preferences (`false` = General, `true` = Keybinds).
+    pub tab_keybind_preferensi: bool,
+    /// Slot keybind yang sedang menunggu rekaman tombol: (aksi, indeks slot).
+    pub keybind_merekam: Option<(AksiKeybind, usize)>,
+    /// Status modifier frame sebelumnya, dipakai mendeteksi penekanan Ctrl/Shift/Alt.
+    pub keybind_modifier_sebelum: (bool, bool, bool),
 }
 
 impl Default for StateAntarmuka {
@@ -81,6 +92,11 @@ impl Default for StateAntarmuka {
             progres_impor_psd: Arc::new(Mutex::new((0, 0))),
             hasil_impor_psd_async: Arc::new(Mutex::new(None)),
             perlu_reset_cache_tekstur: false,
+            belum_disimpan: false,
+            reset_jalur_rig: false,
+            tab_keybind_preferensi: false,
+            keybind_merekam: None,
+            keybind_modifier_sebelum: (false, false, false),
         }
     }
 }

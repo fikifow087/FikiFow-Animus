@@ -1,6 +1,6 @@
 use crate::model::{
-    bangun_auto_mesh, validasi_nama_unik, NodeHierarki, ParameterAutoMesh, ProyekAnimus, TipeNode,
-    TipeInterpolasi, TrackAnimasi,
+    bangun_auto_mesh, validasi_nama_unik, DataGambarLayer, NodeHierarki, ParameterAutoMesh,
+    ProyekAnimus, TipeNode, TipeInterpolasi, TrackAnimasi,
 };
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
@@ -14,6 +14,29 @@ const PORT_MCP_GUI: u16 = 7420;
 /// Membungkus pesan tool MCP sesuai skema `tools/call` result.
 fn hasil_teks(pesan: impl Into<String>) -> Value {
     json!({ "content": [{ "type": "text", "text": pesan.into() }] })
+}
+
+/// Melepas `data_gambar` seluruh subtree (pre-order) untuk sementara.
+fn tarik_gambar_sementara(node: &mut NodeHierarki, hasil: &mut Vec<Option<DataGambarLayer>>) {
+    hasil.push(node.data_gambar.take());
+    for anak in &mut node.daftar_anak {
+        tarik_gambar_sementara(anak, hasil);
+    }
+}
+
+/// Mengembalikan `data_gambar` hasil `tarik_gambar_sementara` (urutan traversal sama).
+fn kembalikan_gambar_sementara(
+    node: &mut NodeHierarki,
+    gambar: &mut [Option<DataGambarLayer>],
+    indeks: &mut usize,
+) {
+    if let Some(slot) = gambar.get_mut(*indeks) {
+        node.data_gambar = slot.take();
+    }
+    *indeks += 1;
+    for anak in &mut node.daftar_anak {
+        kembalikan_gambar_sementara(anak, gambar, indeks);
+    }
 }
 
 /// Memproses satu permintaan JSON-RPC 2.0 MCP terhadap `ProyekAnimus`.
@@ -205,6 +228,10 @@ fn eksekusi_tool_mcp(
 ) -> Result<Value, (i32, String)> {
     match nama_tool {
         "get_hierarchy" => {
+            // Piksel layer dilepas sementara agar respons hirarki tidak membawa gambar
+            // (buffer RGBA bisa puluhan MB per layer) lalu dikembalikan utuh.
+            let mut gambar_lepas: Vec<Option<DataGambarLayer>> = Vec::new();
+            tarik_gambar_sementara(&mut proyek.folder_character, &mut gambar_lepas);
             let ringkasan = json!({
                 "document": proyek.nama_dokumen,
                 "canvas": { "width": proyek.lebar_kanvas, "height": proyek.tinggi_kanvas },
@@ -212,6 +239,8 @@ fn eksekusi_tool_mcp(
                 "bone": proyek.folder_bone,
                 "warp_deformer": proyek.folder_warp_deformer,
             });
+            let mut indeks = 0usize;
+            kembalikan_gambar_sementara(&mut proyek.folder_character, &mut gambar_lepas, &mut indeks);
             Ok(json!({ "content": [{ "type": "text", "text": ringkasan.to_string() }] }))
         }
         "validate_layer_id" => {

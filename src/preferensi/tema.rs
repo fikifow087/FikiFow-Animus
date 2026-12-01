@@ -1,4 +1,4 @@
-use crate::preferensi::{ApiGrafis, PenyaringTampilan};
+use crate::preferensi::{ApiGrafis, PetaKeybind, PenyaringTampilan};
 use egui::{Color32, Visuals};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -96,6 +96,8 @@ pub struct PengaturanAplikasi {
     pub api_grafis: ApiGrafis,
     /// Versi API aktif (`2.0`, `12.0`, `1.1`, `1.2`).
     pub versi_api: String,
+    /// Kombinasi tombol untuk aksi Save / Save As / Load (Preferences → Keybinds).
+    pub keybinds: PetaKeybind,
 }
 
 impl Default for PengaturanAplikasi {
@@ -108,6 +110,7 @@ impl Default for PengaturanAplikasi {
             port_mcp: 7420,
             api_grafis: ApiGrafis::OpenGL,
             versi_api: ApiGrafis::OpenGL.versi_bawaan().to_string(),
+            keybinds: PetaKeybind::default(),
         }
     }
 }
