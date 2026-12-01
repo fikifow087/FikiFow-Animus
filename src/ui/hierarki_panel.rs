@@ -6,6 +6,11 @@ use crate::ui::StateAntarmuka;
 use egui::{Color32, RichText, Sense, Ui};
 use std::collections::HashSet;
 
+/// Merah untuk 3 root folder bawaan sistem (Character / Bone / Warp Deformer) — immutable.
+const WARNA_ROOT_SISTEM: Color32 = Color32::from_rgb(220, 60, 60);
+/// Emas agak gelap (DarkGoldenrod) untuk folder biasa beserta labelnya.
+const WARNA_FOLDER_EMAS: Color32 = Color32::from_rgb(184, 134, 11);
+
 #[derive(Debug, Clone)]
 enum AksiKonteksHierarki {
     TidakAda,
@@ -43,6 +48,8 @@ pub fn gambar_panel_hierarki(
                 };
                 let node = NodeHierarki::buat_node_baru(nama_baru.clone(), TipeNode::RasterLayer);
                 proyek.folder_character.daftar_anak.insert(0, node);
+                // Folder Character dibuka otomatis agar node baru terlihat (folder lain tetap tertutup).
+                proyek.folder_character.terbuka_di_ui = true;
                 proyek.id_terpilih = Some(nama_baru.clone());
                 state_ui.tambah_log("HIERARCHY", format!("Added sample layer '{}'", nama_baru));
             }
@@ -60,6 +67,8 @@ pub fn gambar_panel_hierarki(
                         .folder_character
                         .daftar_anak
                         .insert(0, NodeHierarki::buat_node_baru(kandidat.clone(), TipeNode::Group));
+                    // Folder Character dibuka otomatis agar folder baru terlihat.
+                    proyek.folder_character.terbuka_di_ui = true;
                     state_ui.tambah_log("HIERARCHY", format!("Created folder '{}' in Character", kandidat));
                     state_ui.nama_folder_baru.clear();
                     state_ui.tampilkan_popup_folder_baru = false;
@@ -212,15 +221,17 @@ fn gambar_root_folder(
     _id_terpakai: &HashSet<String>,
     aksi: &mut AksiKonteksHierarki,
 ) {
-    // Warna merah untuk root folder sistem agar jelas tidak bisa dihapus
-    let warna_root = Color32::from_rgb(220, 60, 60);
+    // Warna merah untuk root folder sistem agar jelas tidak bisa dihapus.
     let label_root = format!("📁 {} ({})", kategori.nama_tampilan(), folder.daftar_anak.len());
-    egui::CollapsingHeader::new(
+    let respon = egui::CollapsingHeader::new(
         RichText::new(label_root)
             .strong()
-            .color(warna_root),
+            .color(WARNA_ROOT_SISTEM),
     )
-    .default_open(true)
+    .id_salt(kategori)
+    // Status buka/tutup disimpan di model (NodeHierarki::terbuka_di_ui) sehingga
+    // bisa dipaksa tertutup setelah import PSD dan bertahan antar frame.
+    .open(Some(folder.terbuka_di_ui))
     .show(ui, |ui| {
         let jumlah = folder.daftar_anak.len();
         for idx in 0..jumlah {
@@ -236,6 +247,11 @@ fn gambar_root_folder(
             );
         }
     });
+
+    // `.open(Some(..))` memaksa state tiap frame, jadi sinkronkan klik header ke model.
+    if respon.header_response.clicked() {
+        folder.terbuka_di_ui = !folder.terbuka_di_ui;
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -258,8 +274,31 @@ fn gambar_item_node(
         TipeNode::FolderRoot(_) => "📁",
     };
 
+    // Hanya folder (Group) yang bisa dilipat. Node lain dengan anak (mis. pin Spline
+    // Deformer) tetap menampilkan anaknya seperti sebelumnya.
+    let bisa_dilipat = node.tipe == TipeNode::Group && !node.daftar_anak.is_empty();
+
     let terpilih = id_terpilih.as_deref() == Some(node.id_unik.as_str());
     let respon = ui.horizontal(|ui| {
+        if bisa_dilipat {
+            let panah = if node.terbuka_di_ui { "▾" } else { "▸" };
+            let tip = if node.terbuka_di_ui {
+                "Collapse folder"
+            } else {
+                "Expand folder"
+            };
+            if ui
+                .add(
+                    egui::Button::new(RichText::new(panah).color(WARNA_FOLDER_EMAS))
+                        .small()
+                        .frame(false),
+                )
+                .on_hover_text(tip)
+                .clicked()
+            {
+                node.terbuka_di_ui = !node.terbuka_di_ui;
+            }
+        }
         let teks_mata = if node.terlihat { "👁" } else { "🚫" };
         if ui.small_button(teks_mata).clicked() {
             node.terlihat = !node.terlihat;
@@ -272,6 +311,10 @@ fn gambar_item_node(
             } else {
                 Color32::BLACK
             }
+        } else if node.tipe == TipeNode::Group {
+            // Folder biasa: emas gelap supaya mudah dibedakan dari layer.
+            // (3 root folder sistem tetap merah lewat `gambar_root_folder`.)
+            WARNA_FOLDER_EMAS
         } else {
             // Tidak terpilih: gunakan warna teks default theme agar selalu kontras
             ui.visuals().text_color()
@@ -334,8 +377,8 @@ fn gambar_item_node(
         }
     });
 
-    // Tampilkan anak-anak (mis. isi Group di Character atau Spline Deformer Pin 1..N di bawah Mesh)
-    if !node.daftar_anak.is_empty() {
+    // Tampilkan anak-anak hanya jika folder sedang terbuka (atau node bukan folder yang bisa dilipat).
+    if !node.daftar_anak.is_empty() && (!bisa_dilipat || node.terbuka_di_ui) {
         ui.indent(node.id_unik.clone(), |ui| {
             let jumlah_anak = node.daftar_anak.len();
             for i in 0..jumlah_anak {
@@ -351,5 +394,33 @@ fn gambar_item_node(
                 );
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::gambar_panel_hierarki;
+    use crate::model::{NodeHierarki, ProyekAnimus, TipeNode};
+    use crate::ui::StateAntarmuka;
+
+    #[test]
+    fn panel_hierarki_render_dengan_folder_tertutup() {
+        let mut proyek = ProyekAnimus::baru("Hierarchy Test");
+        let mut grup = NodeHierarki::buat_node_baru("Model".to_string(), TipeNode::Group);
+        grup.daftar_anak
+            .push(NodeHierarki::buat_node_baru("Body".to_string(), TipeNode::RasterLayer));
+        proyek.folder_character.daftar_anak.push(grup);
+        let mut state_ui = StateAntarmuka::default();
+
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                gambar_panel_hierarki(ui, &mut proyek, &mut state_ui);
+            });
+        });
+
+        // Render tanpa input tidak boleh membuka folder secara tidak sengaja.
+        assert!(!proyek.folder_character.terbuka_di_ui);
+        assert!(!proyek.folder_character.daftar_anak[0].terbuka_di_ui);
     }
 }

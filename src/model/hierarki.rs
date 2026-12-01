@@ -150,7 +150,8 @@ impl NodeHierarki {
             tipe: TipeNode::FolderRoot(kategori),
             terlihat: true,
             terkunci: false,
-            terbuka_di_ui: true,
+            // Root folder mulai tertutup agar Hierarchy bersih setelah import PSD.
+            terbuka_di_ui: false,
             opasitas_persen: 100.0,
             transformasi: Transformasi2D::default(),
             state_awal: None,
@@ -172,7 +173,8 @@ impl NodeHierarki {
             tipe,
             terlihat: true,
             terkunci: false,
-            terbuka_di_ui: true,
+            // Folder/layer baru mulai tertutup; user yang membuka sesuai kebutuhan.
+            terbuka_di_ui: false,
             opasitas_persen: 100.0,
             transformasi,
             state_awal,
@@ -187,6 +189,15 @@ impl NodeHierarki {
         hasil.insert(self.id_unik.clone());
         for anak in &self.daftar_anak {
             anak.kumpulkan_semua_id(hasil);
+        }
+    }
+
+    /// Mengatur status buka/tutup folder secara rekursif (dipakai saat import PSD
+    /// supaya seluruh folder mulai dalam keadaan tertutup dan Hierarchy tetap bersih).
+    pub fn atur_terbuka_rekursif(&mut self, terbuka: bool) {
+        self.terbuka_di_ui = terbuka;
+        for anak in &mut self.daftar_anak {
+            anak.atur_terbuka_rekursif(terbuka);
         }
     }
 
@@ -269,4 +280,41 @@ pub fn buat_id_otomatis(
 /// Memvalidasi apakah sebuah nama layer unik terhadap himpunan ID yang sudah ada.
 pub fn validasi_nama_unik(kandidat: &str, id_terpakai: &HashSet<String>) -> bool {
     !kandidat.trim().is_empty() && !id_terpakai.contains(kandidat)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{KategoriRoot, NodeHierarki, TipeNode};
+
+    #[test]
+    fn folder_baru_mulai_tertutup() {
+        let root = NodeHierarki::buat_folder_root(KategoriRoot::Character);
+        let grup = NodeHierarki::buat_node_baru("Model".to_string(), TipeNode::Group);
+        assert!(!root.terbuka_di_ui, "root folder harus mulai tertutup");
+        assert!(!grup.terbuka_di_ui, "folder baru harus mulai tertutup");
+    }
+
+    #[test]
+    fn atur_terbuka_rekursif_menutup_seluruh_folder() {
+        let mut root = NodeHierarki::buat_folder_root(KategoriRoot::Character);
+        root.terbuka_di_ui = true;
+        let mut grup = NodeHierarki::buat_node_baru("Model".to_string(), TipeNode::Group);
+        grup.terbuka_di_ui = true;
+        let mut subgrup = NodeHierarki::buat_node_baru("Body".to_string(), TipeNode::Group);
+        subgrup.terbuka_di_ui = true;
+        subgrup
+            .daftar_anak
+            .push(NodeHierarki::buat_node_baru("Armor".to_string(), TipeNode::RasterLayer));
+        grup.daftar_anak.push(subgrup);
+        root.daftar_anak.push(grup);
+
+        root.atur_terbuka_rekursif(false);
+
+        assert!(!root.terbuka_di_ui);
+        assert!(!root.daftar_anak[0].terbuka_di_ui);
+        assert!(!root.daftar_anak[0].daftar_anak[0].terbuka_di_ui);
+
+        root.atur_terbuka_rekursif(true);
+        assert!(root.daftar_anak[0].daftar_anak[0].terbuka_di_ui);
+    }
 }

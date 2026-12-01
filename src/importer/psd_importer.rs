@@ -473,6 +473,13 @@ pub fn terapkan_hasil_impor_psd(proyek: &mut ProyekAnimus, hasil: DataHasilImpor
         proyek.nama_dokumen = nama;
     }
     proyek.folder_character.daftar_anak.extend(hasil.daftar_node);
+
+    // Hierarchy bersih setelah import: semua folder (termasuk root sistem) mulai tertutup.
+    // User bisa membuka folder satu per satu lewat panel Hierarchy.
+    proyek.folder_character.atur_terbuka_rekursif(false);
+    proyek.folder_bone.atur_terbuka_rekursif(false);
+    proyek.folder_warp_deformer.atur_terbuka_rekursif(false);
+
     hasil.ringkasan
 }
 
