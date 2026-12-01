@@ -347,6 +347,26 @@ impl NodeHierarki {
         terhapus
     }
 
+    /// Membuka seluruh folder induk di sepanjang jalur menuju `target_id`
+    /// (mis. `Character` -> `FIKIFOW` -> `Model` -> `Head` -> `Ear Group R`).
+    ///
+    /// Mengembalikan `true` bila `target_id` ditemukan di dalam subtree ini.
+    /// Node target sendiri tidak diubah status buka/tutupnya, dan cabang folder
+    /// lain tetap tertutup seperti sebelumnya. Dipakai saat layer dipilih langsung
+    /// dari Viewport agar hasilnya langsung terlihat di panel Hierarchy.
+    pub fn buka_jalur_ke_node(&mut self, target_id: &str) -> bool {
+        if self.id_unik == target_id {
+            return true;
+        }
+        for anak in &mut self.daftar_anak {
+            if anak.buka_jalur_ke_node(target_id) {
+                self.terbuka_di_ui = true;
+                return true;
+            }
+        }
+        false
+    }
+
     /// Mencari node secara mutable berdasarkan ID unik.
     pub fn cari_node_mut(&mut self, target_id: &str) -> Option<&mut NodeHierarki> {
         if self.id_unik == target_id {
@@ -413,6 +433,52 @@ mod tests {
         let grup = NodeHierarki::buat_node_baru("Model".to_string(), TipeNode::Group);
         assert!(!root.terbuka_di_ui, "root folder harus mulai tertutup");
         assert!(!grup.terbuka_di_ui, "folder baru harus mulai tertutup");
+    }
+
+    #[test]
+    fn buka_jalur_ke_node_membuka_hanya_folder_induk_target() {
+        // Character -> FIKIFOW -> Model -> Head -> Ear Group R
+        let mut root = NodeHierarki::buat_folder_root(KategoriRoot::Character);
+        let mut fikifow = NodeHierarki::buat_node_baru("FIKIFOW".to_string(), TipeNode::Group);
+        let mut model = NodeHierarki::buat_node_baru("Model".to_string(), TipeNode::Group);
+        let mut head = NodeHierarki::buat_node_baru("Head".to_string(), TipeNode::Group);
+        let mut ear = NodeHierarki::buat_node_baru("Ear Group R".to_string(), TipeNode::Group);
+        ear.daftar_anak.push(NodeHierarki::buat_node_baru(
+            "Ear R".to_string(),
+            TipeNode::RasterLayer,
+        ));
+        head.daftar_anak.push(ear);
+        // Cabang lain yang harus tetap tertutup.
+        let mut body = NodeHierarki::buat_node_baru("Body".to_string(), TipeNode::Group);
+        body.daftar_anak.push(NodeHierarki::buat_node_baru(
+            "Torso".to_string(),
+            TipeNode::RasterLayer,
+        ));
+        model.daftar_anak.push(head);
+        fikifow.daftar_anak.push(model);
+        fikifow.daftar_anak.push(body);
+        root.daftar_anak.push(fikifow);
+        root.atur_terbuka_rekursif(false);
+
+        assert!(root.buka_jalur_ke_node("Ear R"));
+
+        // Seluruh folder induk di jalur target terbuka.
+        assert!(root.terbuka_di_ui);
+        let fikifow = &root.daftar_anak[0];
+        assert!(fikifow.terbuka_di_ui, "FIKIFOW harus terbuka");
+        let model = &fikifow.daftar_anak[0];
+        assert!(model.terbuka_di_ui, "Model harus terbuka");
+        let head = &model.daftar_anak[0];
+        assert!(head.terbuka_di_ui, "Head harus terbuka");
+        assert!(head.daftar_anak[0].terbuka_di_ui, "Ear Group R harus terbuka");
+        // Cabang folder lain tetap tertutup.
+        assert!(
+            !fikifow.daftar_anak[1].terbuka_di_ui,
+            "Body tidak boleh ikut terbuka"
+        );
+
+        // ID yang tidak ada: tidak mengubah apa pun.
+        assert!(!root.buka_jalur_ke_node("Tidak Ada"));
     }
 
     #[test]

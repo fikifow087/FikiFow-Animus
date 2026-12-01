@@ -123,6 +123,10 @@ pub fn gambar_panel_hierarki(
         );
     });
 
+    // Auto-scroll hanya sekali per seleksi dari Viewport: setelah node terpilih
+    // digambar (dan folder induknya sudah dibuka), flag dikosongkan lagi.
+    state_ui.id_baru_dipilih_viewport = None;
+
     // Eksekusi aksi konteks setelah UI selesai meminjam node
     match aksi {
         AksiKonteksHierarki::TidakAda => {}
@@ -334,6 +338,12 @@ fn gambar_item_node(
     });
 
     let btn_respon = respon.inner;
+
+    // Seleksi dari Viewport: gulir panel agar node ini terlihat.
+    if state_ui.id_baru_dipilih_viewport.as_deref() == Some(node.id_unik.as_str()) {
+        btn_respon.scroll_to_me(Some(egui::Align::Center));
+    }
+
     btn_respon.context_menu(|ui| {
         if node.tipe == TipeNode::RasterLayer {
             if ui.button("Auto Mesh").clicked() {

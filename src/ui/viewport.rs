@@ -1,6 +1,6 @@
 use crate::model::{
-    hitung_bobot_vertex, hitung_fk_rantai, hitung_ik_dua_tulang, ModeKinematika, NodeHierarki,
-    ProyekAnimus, TipeNode,
+    hitung_bobot_vertex, hitung_fk_rantai, hitung_ik_dua_tulang, pilih_layer_di_titik,
+    ModeKinematika, NodeHierarki, ProyekAnimus, TipeNode,
 };
 use crate::preferensi::{JenisTema, KonfigurasiTema, PengaturanAplikasi, PenyaringTampilan};
 use crate::ui::gl_renderer::{
@@ -765,6 +765,19 @@ pub fn gambar_viewport(
                     }
                     if let Some((id_b, _)) = kandidat_bone {
                         state_vp.bone_sedang_diseret = Some(id_b);
+                    } else {
+                        // Tidak mengenai handle rig mana pun → Pixel-Accurate Layer Picking:
+                        // telusuri layer dari depan ke belakang dan pilih yang pikselnya
+                        // tidak transparan pada titik klik. Klik di area kosong tidak
+                        // mengubah pilihan (pan/zoom tetap aman).
+                        let titik_dunia = state_vp.layar_ke_dunia(pusat_vp, pos_ptr);
+                        if let Some(id_layer) = pilih_layer_di_titik(&*proyek, titik_dunia) {
+                            // Buka seluruh folder induk agar layer terlihat di Hierarchy.
+                            proyek.folder_character.buka_jalur_ke_node(&id_layer);
+                            proyek.id_terpilih = Some(id_layer.clone());
+                            // Picu auto-scroll sekali di panel Hierarchy.
+                            state_ui.id_baru_dipilih_viewport = Some(id_layer);
+                        }
                     }
                 }
             }

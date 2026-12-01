@@ -46,6 +46,7 @@ cargo +stable-x86_64-pc-windows-gnu build --release
     - `meshing/interior.rs` — kisi heksagonal titik interior (`Mesh Density`, `Mesh Neatness`); konstanta pola ada di atas file.
     - `meshing/triangulasi.rs` — Delaunay (`delaunator`) + buang segitiga di luar kontur + Laplacian smoothing.
     - `meshing/geometri.rs` — primitif 2D: kontur persegi, resampling arc-length, point-in-polygon, jarak ke tepi, penghalusan polygon.
+  - `pemilihan.rs` — kalkulasi *Pixel-Accurate Layer Picking*: titik dunia → `(u, v)` tekstur (transformasi balik, barisentrik segitiga mesh terdeformasi, grid Spline/Warp) + uji alpha piksel. Entry point `pilih_layer_di_titik()`.
   - `tulang.rs` — `DataBone`, solver FK rantai & IK 2-tulang (`hitung_fk_rantai`, `hitung_ik_dua_tulang`).
   - `deformer.rs` — `DataWarpDeformer` (2D Grid Cage FFD bilinear) & `DataSplineDeformer`.
   - `animasi.rs` — Dopesheet, keyframe, timeline playback.

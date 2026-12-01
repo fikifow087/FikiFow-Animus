@@ -66,6 +66,9 @@ pub struct StateAntarmuka {
     pub keybind_merekam: Option<(AksiKeybind, usize)>,
     /// Status modifier frame sebelumnya, dipakai mendeteksi penekanan Ctrl/Shift/Alt.
     pub keybind_modifier_sebelum: (bool, bool, bool),
+    /// ID layer yang baru saja dipilih langsung dari Viewport (pixel picking).
+    /// Dipakai panel Hierarchy sekali untuk auto-scroll (`scroll_to_me`) lalu dikosongkan.
+    pub id_baru_dipilih_viewport: Option<String>,
     /// Parameter Auto Mesh Toolbox per layer untuk layer yang **belum** punya Mesh.
     /// Mesh yang sudah ada menyimpan parameternya sendiri di `DataMesh.parameter`.
     pub parameter_auto_mesh: HashMap<String, ParameterAutoMesh>,
@@ -103,6 +106,7 @@ impl Default for StateAntarmuka {
             keybind_merekam: None,
             keybind_modifier_sebelum: (false, false, false),
             parameter_auto_mesh: HashMap::new(),
+            id_baru_dipilih_viewport: None,
         }
     }
 }
