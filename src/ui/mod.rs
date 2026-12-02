@@ -75,6 +75,10 @@ pub struct StateAntarmuka {
     /// Parameter Auto Mesh Toolbox per layer untuk layer yang **belum** punya Mesh.
     /// Mesh yang sudah ada menyimpan parameternya sendiri di `DataMesh.parameter`.
     pub parameter_auto_mesh: HashMap<String, ParameterAutoMesh>,
+    /// Pilihan dropdown Source Mesh untuk fitur Symmetrical X Mesh di Inspector.
+    pub simetri_mesh_sumber: Option<String>,
+    /// Pilihan dropdown Target Layer untuk fitur Symmetrical X Mesh di Inspector.
+    pub simetri_mesh_target: Option<String>,
 }
 
 impl Default for StateAntarmuka {
@@ -111,6 +115,8 @@ impl Default for StateAntarmuka {
             parameter_auto_mesh: HashMap::new(),
             id_baru_dipilih_viewport: None,
             tampilkan_gizmo_transform: true,
+            simetri_mesh_sumber: None,
+            simetri_mesh_target: None,
         }
     }
 }

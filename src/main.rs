@@ -128,7 +128,10 @@ mod tests {
         let mesh_outline = bangun_auto_mesh("Rambut", 100.0, 200.0, &param);
         assert!(mesh_outline.jumlah_titik() > 0);
         assert!(mesh_outline.jumlah_segitiga() > 0);
-        assert!(mesh_outline.daftar_vertex.iter().all(|v| v.adalah_outline));
+        assert!(mesh_outline
+            .daftar_vertex
+            .iter()
+            .all(|v| v.adalah_outline || v.adalah_batas_siluet));
 
         param.outline_only = false;
         let mesh_penuh = bangun_auto_mesh("Rambut", 100.0, 200.0, &param);

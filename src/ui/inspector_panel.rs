@@ -214,6 +214,131 @@ fn gambar_inspector_layer(
                     );
                 }
             }
+
+            // ── Symmetrical X Mesh (cerminkan mesh terhadap sumbu X tengah kanvas) ──
+            let mut daftar_raster: Vec<String> = Vec::new();
+            kumpulkan_id_raster(&proyek.folder_character, &mut daftar_raster);
+            let daftar_sumber: Vec<String> = daftar_raster
+                .iter()
+                .filter(|id| proyek.peta_mesh.contains_key(id.as_str()))
+                .cloned()
+                .collect();
+
+            if !daftar_sumber.is_empty() && daftar_raster.len() >= 2 {
+                ui.separator();
+                ui.label(egui::RichText::new("Symmetrical X Mesh").strong());
+
+                let sumber_aktif = state_ui
+                    .simetri_mesh_sumber
+                    .as_ref()
+                    .filter(|id| daftar_sumber.contains(id))
+                    .cloned()
+                    .unwrap_or_else(|| {
+                        if proyek.peta_mesh.contains_key(id_layer) {
+                            id_layer.to_string()
+                        } else {
+                            daftar_sumber[0].clone()
+                        }
+                    });
+                state_ui.simetri_mesh_sumber = Some(sumber_aktif.clone());
+
+                let target_aktif = state_ui
+                    .simetri_mesh_target
+                    .as_ref()
+                    .filter(|id| daftar_raster.contains(id) && *id != &sumber_aktif)
+                    .cloned()
+                    .unwrap_or_else(|| {
+                        if id_layer != sumber_aktif {
+                            id_layer.to_string()
+                        } else {
+                            daftar_raster
+                                .iter()
+                                .find(|id| *id != &sumber_aktif)
+                                .cloned()
+                                .unwrap_or_else(|| sumber_aktif.clone())
+                        }
+                    });
+                state_ui.simetri_mesh_target = Some(target_aktif.clone());
+
+                egui::Grid::new("grid_symmetrical_x_mesh")
+                    .num_columns(2)
+                    .spacing([8.0, 4.0])
+                    .show(ui, |ui| {
+                        ui.label("Source Mesh:");
+                        egui::ComboBox::from_id_salt("combo_simetri_sumber")
+                            .selected_text(&sumber_aktif)
+                            .show_ui(ui, |ui| {
+                                for id in &daftar_sumber {
+                                    ui.selectable_value(
+                                        &mut state_ui.simetri_mesh_sumber,
+                                        Some(id.clone()),
+                                        id,
+                                    );
+                                }
+                            });
+                        ui.end_row();
+
+                        ui.label("Target Layer:");
+                        egui::ComboBox::from_id_salt("combo_simetri_target")
+                            .selected_text(&target_aktif)
+                            .show_ui(ui, |ui| {
+                                for id in &daftar_raster {
+                                    if id != &sumber_aktif {
+                                        ui.selectable_value(
+                                            &mut state_ui.simetri_mesh_target,
+                                            Some(id.clone()),
+                                            id,
+                                        );
+                                    }
+                                }
+                            });
+                        ui.end_row();
+                    });
+
+                if sumber_aktif != target_aktif
+                    && ui
+                        .button("Apply Symmetrical X Mesh")
+                        .on_hover_text(
+                            "Mirror the Source Mesh across the canvas center X axis (x = 0) \
+                             and apply it to Target Layer",
+                        )
+                        .clicked()
+                {
+                    if let (Some(mesh_sumber), Some(node_sumber), Some(node_target)) = (
+                        proyek.peta_mesh.get(&sumber_aktif).cloned(),
+                        proyek.cari_node(&sumber_aktif).cloned(),
+                        proyek.cari_node(&target_aktif).cloned(),
+                    ) {
+                        let (lebar_t, tinggi_t) = node_target
+                            .data_gambar
+                            .as_ref()
+                            .map(|g| (g.lebar as f32, g.tinggi as f32))
+                            .unwrap_or((mesh_sumber.lebar_layer, mesh_sumber.tinggi_layer));
+
+                        let mesh_mirror = crate::model::meshing::cerminkan_mesh_simetri_x(
+                            &mesh_sumber,
+                            node_sumber.transformasi.posisi,
+                            node_sumber.transformasi.skala,
+                            &target_aktif,
+                            lebar_t,
+                            tinggi_t,
+                            node_target.transformasi.posisi,
+                            node_target.transformasi.skala,
+                        );
+                        let jml_titik = mesh_mirror.jumlah_titik();
+                        let jml_segitiga = mesh_mirror.jumlah_segitiga();
+                        proyek.peta_mesh.insert(target_aktif.clone(), mesh_mirror);
+                        state_ui.belum_disimpan = true;
+                        state_ui.tambah_log(
+                            "MESH",
+                            format!(
+                                "Symmetrical X Mesh applied: '{}' -> '{}' ({} points, {} triangles)",
+                                sumber_aktif, target_aktif, jml_titik, jml_segitiga
+                            ),
+                        );
+                    }
+                }
+            }
         });
 
     // Alat Weight Paint & Spline Mesh Deformer
@@ -436,5 +561,14 @@ fn gambar_inspector_warp_deformer(
                 state_ui.jendela_bind_to_layer_untuk = Some(id_wd.to_string());
             }
         });
+    }
+}
+
+fn kumpulkan_id_raster(node: &crate::model::NodeHierarki, hasil: &mut Vec<String>) {
+    if node.tipe == TipeNode::RasterLayer {
+        hasil.push(node.id_unik.clone());
+    }
+    for anak in &node.daftar_anak {
+        kumpulkan_id_raster(anak, hasil);
     }
 }

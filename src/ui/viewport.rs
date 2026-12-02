@@ -658,9 +658,30 @@ pub fn gambar_viewport(
                 let p0 = hitung_posisi_vertex(mesh.daftar_vertex[tri.indeks[0]].posisi_saat_ini);
                 let p1 = hitung_posisi_vertex(mesh.daftar_vertex[tri.indeks[1]].posisi_saat_ini);
                 let p2 = hitung_posisi_vertex(mesh.daftar_vertex[tri.indeks[2]].posisi_saat_ini);
-                painter_kerja.line_segment([p0, p1], Stroke::new(1.0, warna_kawat));
-                painter_kerja.line_segment([p1, p2], Stroke::new(1.0, warna_kawat));
-                painter_kerja.line_segment([p2, p0], Stroke::new(1.0, warna_kawat));
+                painter_kerja.line_segment([p0, p1], Stroke::new(1.0_f32, warna_kawat));
+                painter_kerja.line_segment([p1, p2], Stroke::new(1.0_f32, warna_kawat));
+                painter_kerja.line_segment([p2, p0], Stroke::new(1.0_f32, warna_kawat));
+            }
+
+            // Garis keliling Cincin Auto Outline (biru tua tebal) bila layer memiliki cincin outline
+            let titik_outline_layar: Vec<Pos2> = mesh
+                .daftar_vertex
+                .iter()
+                .filter(|v| v.adalah_outline)
+                .map(|v| hitung_posisi_vertex(v.posisi_saat_ini))
+                .collect();
+            if titik_outline_layar.len() >= 3 {
+                let warna_garis_outline = if terpilih {
+                    Color32::from_rgb(20, 65, 195)
+                } else {
+                    Color32::from_rgba_unmultiplied(20, 65, 195, 90)
+                };
+                let tebal_outline = if terpilih { 2.0_f32 } else { 1.2_f32 };
+                for idx in 0..titik_outline_layar.len() {
+                    let a = titik_outline_layar[idx];
+                    let b = titik_outline_layar[(idx + 1) % titik_outline_layar.len()];
+                    painter_kerja.line_segment([a, b], Stroke::new(tebal_outline, warna_garis_outline));
+                }
             }
 
             // Visualisasi titik vertex / Weight Paint
@@ -668,16 +689,43 @@ pub fn gambar_viewport(
                 for v in &mesh.daftar_vertex {
                     let p_layar = hitung_posisi_vertex(v.posisi_saat_ini);
                     let bobot_maks = v.bobot_tulang.values().copied().fold(0.0f32, f32::max);
-                    let warna_v = if state_ui.alat_aktif == AlatViewport::WeightPaint {
+                    if state_ui.alat_aktif == AlatViewport::WeightPaint {
                         let merah = (bobot_maks * 255.0) as u8;
                         let biru = ((1.0 - bobot_maks) * 255.0) as u8;
-                        Color32::from_rgb(merah, 80, biru)
+                        painter_kerja.circle_filled(
+                            p_layar,
+                            3.0_f32,
+                            Color32::from_rgb(merah, 80, biru),
+                        );
                     } else if v.adalah_outline {
-                        Color32::from_rgb(255, 220, 80)
+                        painter_kerja.circle_filled(
+                            p_layar,
+                            3.8_f32,
+                            Color32::from_rgb(255, 145, 30),
+                        );
+                        painter_kerja.circle_stroke(
+                            p_layar,
+                            3.8_f32,
+                            Stroke::new(1.0_f32, Color32::from_rgb(20, 65, 195)),
+                        );
+                    } else if v.adalah_batas_siluet {
+                        painter_kerja.circle_filled(
+                            p_layar,
+                            3.2_f32,
+                            Color32::from_rgb(255, 215, 0),
+                        );
+                        painter_kerja.circle_stroke(
+                            p_layar,
+                            3.2_f32,
+                            Stroke::new(0.8_f32, Color32::from_rgb(40, 35, 10)),
+                        );
                     } else {
-                        Color32::from_rgb(90, 210, 255)
-                    };
-                    painter_kerja.circle_filled(p_layar, 3.0, warna_v);
+                        painter_kerja.circle_filled(
+                            p_layar,
+                            2.6_f32,
+                            Color32::from_rgb(90, 210, 255),
+                        );
+                    }
                 }
             }
         }

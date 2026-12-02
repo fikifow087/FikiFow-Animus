@@ -25,7 +25,7 @@ impl Default for ParameterAutoMesh {
     fn default() -> Self {
         Self {
             outline_density: 16.0,
-            outline_expand: 4.0,
+            outline_expand: 8.0,
             auto_outline: true,
             mesh_density: 12.0,
             mesh_neatness: 0.75,
@@ -41,7 +41,11 @@ pub struct VertexMesh {
     pub posisi_awal: [f32; 2],
     pub posisi_saat_ini: [f32; 2],
     pub uv: [f32; 2],
+    /// Menandai cincin terluar Auto Outline (garis biru tua).
     pub adalah_outline: bool,
+    /// Menandai cincin Batas Siluet asli gambar (poin kuning).
+    #[serde(default)]
+    pub adalah_batas_siluet: bool,
     /// Bobot pengaruh (influence weight) per ID Bone.
     pub bobot_tulang: HashMap<String, f32>,
 }
@@ -125,5 +129,20 @@ mod tests {
         let pulih: DataMesh =
             serde_json::from_str(&json_mesh).expect("mesh hasil save harus terbaca");
         assert_eq!(pulih.parameter, param);
+    }
+
+    #[test]
+    fn uji_vertex_lama_tanpa_batas_siluet_tetap_terbaca() {
+        let json_vertex = r#"{
+            "posisi_awal": [10.0, -20.0],
+            "posisi_saat_ini": [10.0, -20.0],
+            "uv": [0.6, 0.3],
+            "adalah_outline": true,
+            "bobot_tulang": {}
+        }"#;
+        let v: VertexMesh =
+            serde_json::from_str(json_vertex).expect("VertexMesh lama harus tetap terbaca");
+        assert!(v.adalah_outline);
+        assert!(!v.adalah_batas_siluet);
     }
 }
