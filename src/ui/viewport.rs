@@ -648,11 +648,12 @@ pub fn gambar_viewport(
         // Gambar Mesh wireframe & Weight Paint vertex jika layer memiliki Mesh
         if let Some(mesh) = mesh_opt {
             let terpilih = state_ui_terpilih(proyek, &node.id_unik);
-            let warna_kawat = if terpilih {
-                Color32::from_rgba_unmultiplied(80, 200, 255, 160)
-            } else {
-                Color32::from_rgba_unmultiplied(150, 150, 150, 55)
-            };
+            let warna_kawat = Color32::from_rgba_unmultiplied(
+                pengaturan.warna_mesh_inline_point[0],
+                pengaturan.warna_mesh_inline_point[1],
+                pengaturan.warna_mesh_inline_point[2],
+                pengaturan.warna_mesh_inline_point[3],
+            );
 
             for tri in &mesh.daftar_segitiga {
                 let p0 = hitung_posisi_vertex(mesh.daftar_vertex[tri.indeks[0]].posisi_saat_ini);
@@ -672,9 +673,19 @@ pub fn gambar_viewport(
                 .collect();
             if titik_outline_layar.len() >= 3 {
                 let warna_garis_outline = if terpilih {
-                    Color32::from_rgb(20, 65, 195)
+                    Color32::from_rgba_unmultiplied(
+                        pengaturan.warna_mesh_outline[0],
+                        pengaturan.warna_mesh_outline[1],
+                        pengaturan.warna_mesh_outline[2],
+                        pengaturan.warna_mesh_outline[3],
+                    )
                 } else {
-                    Color32::from_rgba_unmultiplied(20, 65, 195, 90)
+                    Color32::from_rgba_unmultiplied(
+                        pengaturan.warna_mesh_outline[0],
+                        pengaturan.warna_mesh_outline[1],
+                        pengaturan.warna_mesh_outline[2],
+                        (pengaturan.warna_mesh_outline[3] as u16 * 90 / 255) as u8,
+                    )
                 };
                 let tebal_outline = if terpilih { 2.0_f32 } else { 1.2_f32 };
                 for idx in 0..titik_outline_layar.len() {
@@ -701,29 +712,38 @@ pub fn gambar_viewport(
                         painter_kerja.circle_filled(
                             p_layar,
                             3.8_f32,
-                            Color32::from_rgb(255, 145, 30),
+                            Color32::from_rgba_unmultiplied(
+                                pengaturan.warna_mesh_outline_pin[0],
+                                pengaturan.warna_mesh_outline_pin[1],
+                                pengaturan.warna_mesh_outline_pin[2],
+                                pengaturan.warna_mesh_outline_pin[3],
+                            ),
                         );
                         painter_kerja.circle_stroke(
                             p_layar,
                             3.8_f32,
-                            Stroke::new(1.0_f32, Color32::from_rgb(20, 65, 195)),
-                        );
-                    } else if v.adalah_batas_siluet {
-                        painter_kerja.circle_filled(
-                            p_layar,
-                            3.2_f32,
-                            Color32::from_rgb(255, 215, 0),
-                        );
-                        painter_kerja.circle_stroke(
-                            p_layar,
-                            3.2_f32,
-                            Stroke::new(0.8_f32, Color32::from_rgb(40, 35, 10)),
+                            Stroke::new(
+                                1.0_f32,
+                                Color32::from_rgba_unmultiplied(
+                                    pengaturan.warna_mesh_outline[0],
+                                    pengaturan.warna_mesh_outline[1],
+                                    pengaturan.warna_mesh_outline[2],
+                                    pengaturan.warna_mesh_outline[3],
+                                ),
+                            ),
                         );
                     } else {
+                        // Titik vertex internal & batas siluet (!adalah_outline)
+                        // memakai warna Mesh Inline Pin.
                         painter_kerja.circle_filled(
                             p_layar,
                             2.6_f32,
-                            Color32::from_rgb(90, 210, 255),
+                            Color32::from_rgba_unmultiplied(
+                                pengaturan.warna_mesh_inline_pin[0],
+                                pengaturan.warna_mesh_inline_pin[1],
+                                pengaturan.warna_mesh_inline_pin[2],
+                                pengaturan.warna_mesh_inline_pin[3],
+                            ),
                         );
                     }
                 }
@@ -737,19 +757,20 @@ pub fn gambar_viewport(
     // Garis bantu sumbu tengah digambar di atas seluruh layer PSD agar tidak tertutup
     if pengaturan.tampilkan_sumbu_tengah {
         let pusat_kanvas = state_vp.dunia_ke_layar(pusat_vp, [0.0, 0.0]);
+        let warna_guides = pengaturan.warna_guides_color32();
         painter_kerja.line_segment(
             [
                 Pos2::new(pusat_kanvas.x, rect_kanvas.min.y),
                 Pos2::new(pusat_kanvas.x, rect_kanvas.max.y),
             ],
-            Stroke::new(1.0, Color32::from_rgba_unmultiplied(100, 180, 255, 130)),
+            Stroke::new(1.0, warna_guides),
         );
         painter_kerja.line_segment(
             [
                 Pos2::new(rect_kanvas.min.x, pusat_kanvas.y),
                 Pos2::new(rect_kanvas.max.x, pusat_kanvas.y),
             ],
-            Stroke::new(1.0, Color32::from_rgba_unmultiplied(100, 180, 255, 130)),
+            Stroke::new(1.0, warna_guides),
         );
     }
 

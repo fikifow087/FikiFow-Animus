@@ -185,6 +185,85 @@ fn gambar_tab_umum(
             let _ = simpan_pengaturan(akar_proyek, pengaturan);
         }
     });
+
+    ui.add_space(8.0);
+    ui.separator();
+    ui.heading("Viewport Overlay Colors");
+    ui.add_space(4.0);
+
+    ui.label("Mesh Colors");
+    let mut ubah_mesh = false;
+    ui.horizontal(|ui| {
+        ui.label("Mesh Inline Pin");
+        if ui
+            .color_edit_button_srgba_unmultiplied(&mut pengaturan.warna_mesh_inline_pin)
+            .changed()
+        {
+            ubah_mesh = true;
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.label("Mesh Inline Point Color");
+        if ui
+            .color_edit_button_srgba_unmultiplied(&mut pengaturan.warna_mesh_inline_point)
+            .changed()
+        {
+            ubah_mesh = true;
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.label("Mesh Outline Color");
+        if ui
+            .color_edit_button_srgba_unmultiplied(&mut pengaturan.warna_mesh_outline)
+            .changed()
+        {
+            ubah_mesh = true;
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.label("Mesh Outline Pin Color");
+        if ui
+            .color_edit_button_srgba_unmultiplied(&mut pengaturan.warna_mesh_outline_pin)
+            .changed()
+        {
+            ubah_mesh = true;
+        }
+    });
+    if ubah_mesh {
+        let _ = simpan_pengaturan(akar_proyek, pengaturan);
+    }
+    if ui.button("Reset Mesh Colors").clicked() {
+        pengaturan.reset_warna_mesh();
+        let _ = simpan_pengaturan(akar_proyek, pengaturan);
+    }
+
+    ui.add_space(6.0);
+    ui.label("Guides");
+    let mut ubah_guides = false;
+    ui.horizontal(|ui| {
+        ui.label("Guides Color");
+        if ui.color_edit_button_srgb(&mut pengaturan.warna_guides).changed() {
+            ubah_guides = true;
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.label("Guides Opacity");
+        let mut persen = pengaturan.opasitas_guides * 100.0;
+        if ui
+            .add(egui::Slider::new(&mut persen, 0.0..=100.0).show_value(true).suffix("%"))
+            .changed()
+        {
+            pengaturan.opasitas_guides = (persen / 100.0).clamp(0.0, 1.0);
+            ubah_guides = true;
+        }
+    });
+    if ubah_guides {
+        let _ = simpan_pengaturan(akar_proyek, pengaturan);
+    }
+    if ui.button("Reset Guides Color").clicked() {
+        pengaturan.reset_warna_guides();
+        let _ = simpan_pengaturan(akar_proyek, pengaturan);
+    }
 }
 
 /// Tab `Keybinds`: satu baris per aksi dengan deretan slot tombol interaktif + `(+)`.

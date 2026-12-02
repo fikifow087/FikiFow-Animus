@@ -98,6 +98,24 @@ pub struct PengaturanAplikasi {
     pub versi_api: String,
     /// Kombinasi tombol untuk aksi Save / Save As / Load (Preferences → Keybinds).
     pub keybinds: PetaKeybind,
+    /// Warna titik simpul mesh internal & batas siluet (Mesh Inline Pin).
+    #[serde(default = "default_warna_mesh_inline_pin")]
+    pub warna_mesh_inline_pin: [u8; 4],
+    /// Warna garis jaring segitiga internal mesh (Mesh Inline Point Color).
+    #[serde(default = "default_warna_mesh_inline_point")]
+    pub warna_mesh_inline_point: [u8; 4],
+    /// Warna garis keliling luar Auto Outline (Mesh Outline Color).
+    #[serde(default = "default_warna_mesh_outline")]
+    pub warna_mesh_outline: [u8; 4],
+    /// Warna titik simpul pada garis keliling luar Auto Outline (Mesh Outline Pin Color).
+    #[serde(default = "default_warna_mesh_outline_pin")]
+    pub warna_mesh_outline_pin: [u8; 4],
+    /// Warna RGB garis bantu/guides di Viewport.
+    #[serde(default = "default_warna_guides")]
+    pub warna_guides: [u8; 3],
+    /// Opasitas garis guides (0.0..=1.0).
+    #[serde(default = "default_opasitas_guides")]
+    pub opasitas_guides: f32,
 }
 
 impl Default for PengaturanAplikasi {
@@ -111,6 +129,12 @@ impl Default for PengaturanAplikasi {
             api_grafis: ApiGrafis::OpenGL,
             versi_api: ApiGrafis::OpenGL.versi_bawaan().to_string(),
             keybinds: PetaKeybind::default(),
+            warna_mesh_inline_pin: default_warna_mesh_inline_pin(),
+            warna_mesh_inline_point: default_warna_mesh_inline_point(),
+            warna_mesh_outline: default_warna_mesh_outline(),
+            warna_mesh_outline_pin: default_warna_mesh_outline_pin(),
+            warna_guides: default_warna_guides(),
+            opasitas_guides: default_opasitas_guides(),
         }
     }
 }
@@ -119,6 +143,51 @@ impl PengaturanAplikasi {
     /// Ringkasan pilihan grafis untuk UI & log, mis. `DirectX 12.0`.
     pub fn ringkasan(&self) -> String {
         format!("{} {}", self.api_grafis.label(), self.versi_api)
+    }
+
+    /// Kembalikan seluruh warna mesh & guides ke nilai bawaan.
+    pub fn reset_warna_viewport(&mut self) {
+        self.reset_warna_mesh();
+        self.reset_warna_guides();
+    }
+
+    /// Kembalikan keempat warna mesh ke nilai bawaan.
+    pub fn reset_warna_mesh(&mut self) {
+        self.warna_mesh_inline_pin = default_warna_mesh_inline_pin();
+        self.warna_mesh_inline_point = default_warna_mesh_inline_point();
+        self.warna_mesh_outline = default_warna_mesh_outline();
+        self.warna_mesh_outline_pin = default_warna_mesh_outline_pin();
+    }
+
+    /// Kembalikan warna & opasitas guides ke nilai bawaan.
+    pub fn reset_warna_guides(&mut self) {
+        self.warna_guides = default_warna_guides();
+        self.opasitas_guides = default_opasitas_guides();
+    }
+
+    /// Konversi warna guides (+ opasitas) ke `egui::Color32`.
+    pub fn warna_guides_color32(&self) -> egui::Color32 {
+        let alpha = (self.opasitas_guides.clamp(0.0, 1.0) * 255.0).round() as u8;
+        egui::Color32::from_rgba_unmultiplied(
+            self.warna_guides[0],
+            self.warna_guides[1],
+            self.warna_guides[2],
+            alpha,
+        )
+    }
+
+    // Alias nama alternatif untuk kompatibilitas.
+    pub fn color32_guides(&self) -> egui::Color32 {
+        self.warna_guides_color32()
+    }
+    pub fn guides_color32(&self) -> egui::Color32 {
+        self.warna_guides_color32()
+    }
+    pub fn warna_guides_ke_color32(&self) -> egui::Color32 {
+        self.warna_guides_color32()
+    }
+    pub fn konversi_warna_guides(&self) -> egui::Color32 {
+        self.warna_guides_color32()
     }
 
     /// Pastikan `versi_api` selalu salah satu opsi yang sah untuk `api_grafis`.
@@ -199,4 +268,80 @@ pub fn inisialisasi_folder_preferensi(
     };
 
     (pengaturan, tema_dark, tema_light)
+}
+
+fn default_warna_mesh_inline_pin() -> [u8; 4] {
+    [80, 200, 255, 255]
+}
+fn default_warna_mesh_inline_point() -> [u8; 4] {
+    [90, 195, 245, 160]
+}
+fn default_warna_mesh_outline() -> [u8; 4] {
+    [20, 65, 195, 255]
+}
+fn default_warna_mesh_outline_pin() -> [u8; 4] {
+    [255, 165, 0, 255]
+}
+fn default_warna_guides() -> [u8; 3] {
+    [0, 180, 255]
+}
+fn default_opasitas_guides() -> f32 {
+    0.65
+}
+
+#[cfg(test)]
+mod tests_warna_viewport {
+    use super::*;
+
+    #[test]
+    fn uji_default_warna_mesh_dan_guides() {
+        let p = PengaturanAplikasi::default();
+        assert_eq!(p.warna_mesh_inline_pin, [80, 200, 255, 255]);
+        assert_eq!(p.warna_mesh_inline_point, [90, 195, 245, 160]);
+        assert_eq!(p.warna_mesh_outline, [20, 65, 195, 255]);
+        assert_eq!(p.warna_mesh_outline_pin, [255, 165, 0, 255]);
+        assert_eq!(p.warna_guides, [0, 180, 255]);
+        assert!((p.opasitas_guides - 0.65).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn uji_konversi_guides_opacity() {
+        let mut p = PengaturanAplikasi::default();
+        p.opasitas_guides = 0.0;
+        assert_eq!(p.warna_guides_color32().a(), 0);
+        p.opasitas_guides = 1.0;
+        assert_eq!(p.warna_guides_color32().a(), 255);
+    }
+
+    #[test]
+    fn uji_roundtrip_serialisasi() {
+        let p = PengaturanAplikasi::default();
+        let json = serde_json::to_string(&p).unwrap();
+        let q: PengaturanAplikasi = serde_json::from_str(&json).unwrap();
+        assert_eq!(q.warna_mesh_inline_pin, p.warna_mesh_inline_pin);
+        assert_eq!(q.warna_guides, p.warna_guides);
+        assert!((q.opasitas_guides - p.opasitas_guides).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn uji_kompatibilitas_settings_lama() {
+        // settings.json lama tanpa field warna → default.
+        let json = r#"{ "tema_aktif": "Light" }"#;
+        let p: PengaturanAplikasi = serde_json::from_str(json).unwrap();
+        assert_eq!(p.warna_mesh_inline_pin, [80, 200, 255, 255]);
+        assert_eq!(p.warna_guides, [0, 180, 255]);
+        assert!((p.opasitas_guides - 0.65).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn uji_reset_warna_viewport() {
+        let mut p = PengaturanAplikasi::default();
+        p.warna_mesh_inline_pin = [1, 2, 3, 4];
+        p.warna_guides = [9, 9, 9];
+        p.opasitas_guides = 0.1;
+        p.reset_warna_viewport();
+        assert_eq!(p.warna_mesh_inline_pin, [80, 200, 255, 255]);
+        assert_eq!(p.warna_guides, [0, 180, 255]);
+        assert!((p.opasitas_guides - 0.65).abs() < f32::EPSILON);
+    }
 }
