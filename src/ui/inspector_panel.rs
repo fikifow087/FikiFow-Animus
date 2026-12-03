@@ -411,13 +411,23 @@ fn gambar_inspector_layer(
                     .iter()
                     .any(|s| s.id_layer_mesh == src);
                 if has_spline {
+                    let warna_link = if ui.visuals().dark_mode {
+                        Color32::from_rgb(70, 210, 110)
+                    } else {
+                        Color32::from_rgb(20, 115, 55)
+                    };
                     ui.label(
                         RichText::new(format!("🔗 Linked to Spline: {}", src))
-                            .color(Color32::from_rgb(70, 210, 110)),
+                            .color(warna_link),
                     );
                 } else {
+                    let warna_peri = if ui.visuals().dark_mode {
+                        Color32::from_rgb(255, 180, 80)
+                    } else {
+                        Color32::from_rgb(165, 95, 0)
+                    };
                     ui.colored_label(
-                        Color32::from_rgb(230, 75, 75),
+                        warna_peri,
                         format!("🔗 Linked to Spline: {} (source has no active spline pins)", src),
                     );
                 }

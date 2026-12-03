@@ -315,7 +315,8 @@ fn gambar_item_node(
             }
         }
         let teks_mata = if node.terlihat { "👁" } else { "🚫" };
-        if ui.small_button(teks_mata).clicked() {
+        let respon_mata = ui.small_button(teks_mata);
+        if respon_mata.clicked() {
             node.terlihat = !node.terlihat;
         }
         let label = format!("{} {}", ikon, node.id_unik);
@@ -348,22 +349,21 @@ fn gambar_item_node(
         if btn.drag_started() {
             state_ui.id_drag_hierarki = Some(node.id_unik.clone());
         }
-        btn
+        (btn, respon_mata)
     });
 
-    let btn_respon = respon.inner;
-
-    // Badge Spline Mesh Linker (jika layer terhubung ke spline layer lain).
-    if node.tipe == TipeNode::RasterLayer {
-        if let Some(src) = link_map.get(&node.id_unik) {
-            ui.label(
-                RichText::new(format!("🔗 {}", src))
-                    .small()
-                    .color(Color32::from_rgb(100, 180, 255)),
-            )
-            .on_hover_text(format!("Spline Mesh Linker -> {}", src));
-        }
-    }
+    let (btn_respon, respon_mata) = respon.inner;
+    let awal_baris = respon.response.rect.left();
+    // Jarak horizontal dari awal baris ke kolom ikon/label node. Dipakai agar
+    // baris turunan (Spline Pin & indikator link) diindentasi tepat ke kolom
+    // ikon induk, sehingga mata show/hide & ikon 🔗 sejajar dengan logo picture
+    // layer induknya.
+    let offset_ikon = (btn_respon.rect.left() - awal_baris).max(0.0);
+    // Jarak dari awal baris ke tombol mata (👁). Dipakai untuk node yang punya
+    // panah buka/tutup (folder Group): baris turunannya diindentasi tepat ke
+    // kolom mata induk, jadi mata layer anak sejajar dengan mata folder induk
+    // (bukan meleset selebar tombol panah).
+    let offset_mata = (respon_mata.rect.left() - awal_baris).max(0.0);
 
     // Seleksi dari Viewport: gulir panel agar node ini terlihat.
     if state_ui.id_baru_dipilih_viewport.as_deref() == Some(node.id_unik.as_str()) {
@@ -410,24 +410,68 @@ fn gambar_item_node(
         }
     });
 
-    // Tampilkan anak-anak hanya jika folder sedang terbuka (atau node bukan folder yang bisa dilipat).
-    if !node.daftar_anak.is_empty() && (!bisa_dilipat || node.terbuka_di_ui) {
+    // Indikator Spline Mesh Linker dirender sebagai baris turunan (terindentasi)
+    // agar sejajar dengan child node (mis. Spline Deformer Pin) dan mendapat
+    // garis panduan pohon (tree guide line) otomatis dari `ui.indent`.
+    let punya_link_spline = node.tipe == TipeNode::RasterLayer
+        && link_map.contains_key(&node.id_unik);
+    let tampilkan_anak = !node.daftar_anak.is_empty() && (!bisa_dilipat || node.terbuka_di_ui);
+
+    if tampilkan_anak || punya_link_spline {
+        // Indentasi turunan mengikuti kolom nyata baris induk, bukan angka 18
+        // bawaan egui: picture layer (RasterLayer) memakai kolom ikon induk agar
+        // mata Spline Pin & ikon 🔗 sejajar dengan logo 🖼, sedangkan folder Group
+        // memakai kolom mata induk agar mata layer anak sejajar dengan mata folder
+        // (panah buka/tutup tidak lagi menggeser kolom anak).
+        let indent_lama = ui.spacing().indent;
+        let indent_target = if node.tipe == TipeNode::RasterLayer {
+            offset_ikon
+        } else {
+            offset_mata
+        };
+        if indent_target > 0.0 {
+            ui.spacing_mut().indent = indent_target;
+        }
         ui.indent(node.id_unik.clone(), |ui| {
-            let jumlah_anak = node.daftar_anak.len();
-            for i in 0..jumlah_anak {
-                gambar_item_node(
-                    ui,
-                    &mut node.daftar_anak[i],
-                    kategori,
-                    i,
-                    jumlah_anak,
-                    id_terpilih,
-                    state_ui,
-                    aksi,
-                    link_map,
-                );
+            if tampilkan_anak {
+                let jumlah_anak = node.daftar_anak.len();
+                for i in 0..jumlah_anak {
+                    gambar_item_node(
+                        ui,
+                        &mut node.daftar_anak[i],
+                        kategori,
+                        i,
+                        jumlah_anak,
+                        id_terpilih,
+                        state_ui,
+                        aksi,
+                        link_map,
+                    );
+                }
+            }
+            if punya_link_spline {
+                if let Some(src) = link_map.get(&node.id_unik) {
+                    let warna_link = if ui.visuals().dark_mode {
+                        Color32::from_rgb(110, 185, 255)
+                    } else {
+                        Color32::from_rgb(18, 82, 168)
+                    };
+                    let padding_ikon = ui.spacing().button_padding.x;
+                    ui.horizontal(|ui| {
+                        // Spacer selebar padding tombol agar ikon 🔗 sejajar
+                        // dengan kolom ikon tipe (logo gambar) pada baris layer.
+                        ui.add_space(padding_ikon);
+                        ui.label(
+                            RichText::new(format!("🔗 {}", src))
+                                .small()
+                                .color(warna_link),
+                        )
+                        .on_hover_text(format!("Spline Mesh Linker -> {}", src));
+                    });
+                }
             }
         });
+        ui.spacing_mut().indent = indent_lama;
     }
 }
 
