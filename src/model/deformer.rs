@@ -252,13 +252,31 @@ impl DataSplineDeformer {
         if self.daftar_pin.len() < 2 {
             return None;
         }
-        let awal = KurvaSampel::baru(self.polyline_awal());
+        let pin_awal: Vec<[f32; 2]> = self.daftar_pin.iter().map(|p| p.posisi_awal).collect();
+        let awal = KurvaSampel::baru(&pin_awal, SUBDIVISI_KURVA_SPLINE);
         if awal.total < 1e-4 {
             return None;
         }
+        let pin_kini: Vec<[f32; 2]> = self
+            .daftar_pin
+            .iter()
+            .map(|p| p.posisi_saat_ini)
+            .collect();
+        // Aktivitas per pin: seberapa jauh user menggeser pin dari state awal.
+        // 0.0 = pin diam, 1.0 = pin sedang ditarik (dipakai movement-aware falloff).
+        let aktivitas = self
+            .daftar_pin
+            .iter()
+            .map(|p| {
+                let dx = p.posisi_saat_ini[0] - p.posisi_awal[0];
+                let dy = p.posisi_saat_ini[1] - p.posisi_awal[1];
+                halus((dx * dx + dy * dy).sqrt() / AMBANG_GERAK_PIN)
+            })
+            .collect();
         Some(SplineSiap {
             awal,
-            kini: KurvaSampel::baru(self.polyline_saat_ini()),
+            kini: KurvaSampel::baru(&pin_kini, SUBDIVISI_KURVA_SPLINE),
+            aktivitas,
             lebar_pengaruh: self.lebar_pengaruh,
             kekerasan: self.kekerasan,
         })
@@ -277,98 +295,342 @@ impl DataSplineDeformer {
     }
 }
 
-/// Kurva yang sudah disampel: titik-titik polyline + panjang busur kumulatif.
+/// Jumlah pass penghalusan medan tangen/normal (filter Laplacian 1-2-1).
+const PASS_PENGHALUSAN_NORMAL: usize = 3;
+
+/// Perpindahan minimum (piksel dunia) sebuah pin agar area di sekitarnya
+/// dianggap sedang ditarik user. Di bawah nilai ini area pin dianggap diam.
+const AMBANG_GERAK_PIN: f32 = 0.75;
+
+/// Batas aman offset sisi cekung terhadap radius kelengkungan kurva kini.
+const BATAS_KOMPRESI_DALAM: f32 = 0.85;
+
+/// Satu titik sampel kurva beserta letak parametriknya pada rentang pin.
+#[derive(Debug, Clone, Copy)]
+struct SampelKurva {
+    posisi: [f32; 2],
+    /// Indeks rentang pin (`0..=jumlah_pin - 2`) tempat sampel ini berada.
+    seg_idx: usize,
+    /// Parameter lokal di dalam rentang pin tersebut (`0.0..=1.0`).
+    t_seg: f32,
+}
+
+/// Hasil proyeksi sebuah titik ke kurva awal $C_0$.
+struct ProyeksiKurva {
+    /// Titik terdekat pada polyline $C_0$.
+    posisi: [f32; 2],
+    /// Indeks segmen polyline (sub-sampel Catmull-Rom) tempat proyeksi berada.
+    segmen: usize,
+    /// Parameter lokal di dalam segmen polyline tersebut (`0.0..=1.0`).
+    t: f32,
+    /// Indeks rentang pin tempat proyeksi berada.
+    seg_pin: usize,
+    /// Parameter lokal di dalam rentang pin tersebut (`0.0..=1.0`).
+    t_pin: f32,
+}
+
+fn satuan(v: [f32; 2]) -> [f32; 2] {
+    let panjang = (v[0] * v[0] + v[1] * v[1]).sqrt();
+    if panjang > 1e-6 {
+        [v[0] / panjang, v[1] / panjang]
+    } else {
+        [1.0, 0.0]
+    }
+}
+
+fn lerp2(a: [f32; 2], b: [f32; 2], t: f32) -> [f32; 2] {
+    [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
+}
+
+fn halus(t: f32) -> f32 {
+    let x = t.clamp(0.0, 1.0);
+    x * x * (3.0 - 2.0 * x)
+}
+
+/// Empat titik kontrol Catmull-Rom untuk rentang pin `i -> i+1`
+/// (titik phantom di ujung menjaga kurva tetap mulus sampai pin terakhir).
+fn segmen_catmull_rom(
+    titik_pin: &[[f32; 2]],
+    i: usize,
+) -> ([f32; 2], [f32; 2], [f32; 2], [f32; 2]) {
+    let n = titik_pin.len();
+    let p1 = titik_pin[i];
+    let p2 = titik_pin[i + 1];
+    let p0 = if i == 0 {
+        [2.0 * p1[0] - p2[0], 2.0 * p1[1] - p2[1]]
+    } else {
+        titik_pin[i - 1]
+    };
+    let p3 = if i + 2 < n {
+        titik_pin[i + 2]
+    } else {
+        [2.0 * p2[0] - p1[0], 2.0 * p2[1] - p1[1]]
+    };
+    (p0, p1, p2, p3)
+}
+
+/// Menyampel polyline mulus Catmull-Rom lengkap dengan indeks rentang pin
+/// (`seg_idx`) dan parameter lokal rentang pin (`t_seg`) tiap titik sampel.
+fn sampel_kurva_terindeks(titik_pin: &[[f32; 2]], subdivisi: usize) -> Vec<SampelKurva> {
+    if titik_pin.is_empty() {
+        return Vec::new();
+    }
+    if titik_pin.len() == 1 {
+        return vec![SampelKurva {
+            posisi: titik_pin[0],
+            seg_idx: 0,
+            t_seg: 0.0,
+        }];
+    }
+
+    let sub = subdivisi.max(2);
+    let n = titik_pin.len();
+    let mut hasil = Vec::with_capacity((n - 1) * sub + 1);
+    for i in 0..(n - 1) {
+        let (p0, p1, p2, p3) = segmen_catmull_rom(titik_pin, i);
+        for k in 0..sub {
+            let t = k as f32 / sub as f32;
+            hasil.push(SampelKurva {
+                posisi: catmull_rom(p0, p1, p2, p3, t),
+                seg_idx: i,
+                t_seg: t,
+            });
+        }
+    }
+    hasil.push(SampelKurva {
+        posisi: titik_pin[n - 1],
+        seg_idx: n - 2,
+        t_seg: 1.0,
+    });
+    hasil
+}
+
+/// Tangen mentah tiap sampel dari beda titik pusatnya.
+fn tangen_mentah(titik: &[[f32; 2]]) -> Vec<[f32; 2]> {
+    let n = titik.len();
+    let mut hasil = Vec::with_capacity(n);
+    for i in 0..n {
+        let a = titik[i.saturating_sub(1)];
+        let b = titik[(i + 1).min(n.saturating_sub(1))];
+        let dx = b[0] - a[0];
+        let dy = b[1] - a[1];
+        let panjang = (dx * dx + dy * dy).sqrt();
+        hasil.push(if panjang > 1e-6 {
+            [dx / panjang, dy / panjang]
+        } else {
+            [1.0, 0.0]
+        });
+    }
+    hasil
+}
+
+/// Satu pass Laplacian `N'ᵢ = normalize(0.25·Nᵢ₋₁ + 0.50·Nᵢ + 0.25·Nᵢ₊₁)`;
+/// titik ujung hanya dinormalisasi.
+fn haluskan_medan(medan: &[[f32; 2]]) -> Vec<[f32; 2]> {
+    let n = medan.len();
+    if n < 3 {
+        return medan.iter().map(|v| satuan(*v)).collect();
+    }
+    let mut hasil = Vec::with_capacity(n);
+    for i in 0..n {
+        if i == 0 || i == n - 1 {
+            hasil.push(satuan(medan[i]));
+            continue;
+        }
+        hasil.push(satuan([
+            0.25 * medan[i - 1][0] + 0.5 * medan[i][0] + 0.25 * medan[i + 1][0],
+            0.25 * medan[i - 1][1] + 0.5 * medan[i][1] + 0.25 * medan[i + 1][1],
+        ]));
+    }
+    hasil
+}
+
+/// Lengkung bertanda (`dθ/ds`) tiap sampel. Positif berarti pusat lengkung
+/// berada di sisi `+normal`, yaitu sisi cekung kurva.
+fn lengkung_bertanda(tangen: &[[f32; 2]], panjang_segmen: &[f32]) -> Vec<f32> {
+    let n = tangen.len();
+    let mut hasil = vec![0.0f32; n];
+    if n < 3 || panjang_segmen.len() < 2 {
+        return hasil;
+    }
+    for i in 0..n {
+        let i0 = i.saturating_sub(1);
+        let i1 = (i + 1).min(n - 1);
+        if i1 == i0 {
+            continue;
+        }
+        let mut panjang_busur = 0.0f32;
+        for k in i0..i1 {
+            panjang_busur += panjang_segmen[k];
+        }
+        if panjang_busur <= 1e-6 {
+            continue;
+        }
+        let dt = [
+            tangen[i1][0] - tangen[i0][0],
+            tangen[i1][1] - tangen[i0][1],
+        ];
+        let normal = [-tangen[i][1], tangen[i][0]];
+        hasil[i] = (dt[0] * normal[0] + dt[1] * normal[1]) / panjang_busur;
+    }
+    hasil
+}
+
+/// Kurva yang sudah disampel: posisi, frame ternormalisasi (tangen + normal),
+/// lengkung, dan pemetaan `(seg_idx, t_seg)` untuk setiap titik sampel.
 pub struct KurvaSampel {
+    pin: Vec<[f32; 2]>,
     titik: Vec<[f32; 2]>,
-    kumulatif: Vec<f32>,
+    seg_idx: Vec<usize>,
+    t_seg: Vec<f32>,
+    tangen: Vec<[f32; 2]>,
+    normal: Vec<[f32; 2]>,
+    lengkung: Vec<f32>,
     total: f32,
 }
 
 impl KurvaSampel {
-    fn baru(titik: Vec<[f32; 2]>) -> Self {
-        let mut kumulatif = Vec::with_capacity(titik.len());
+    fn baru(pin: &[[f32; 2]], subdivisi: usize) -> Self {
+        let sampel = sampel_kurva_terindeks(pin, subdivisi);
+        let titik: Vec<[f32; 2]> = sampel.iter().map(|s| s.posisi).collect();
+        let seg_idx: Vec<usize> = sampel.iter().map(|s| s.seg_idx).collect();
+        let t_seg: Vec<f32> = sampel.iter().map(|s| s.t_seg).collect();
+
+        let mut panjang_segmen = Vec::with_capacity(titik.len().saturating_sub(1));
         let mut total = 0.0f32;
-        for (i, p) in titik.iter().enumerate() {
-            if i > 0 {
-                let q = titik[i - 1];
-                let dx = p[0] - q[0];
-                let dy = p[1] - q[1];
-                total += (dx * dx + dy * dy).sqrt();
-            }
-            kumulatif.push(total);
+        for i in 1..titik.len() {
+            let dx = titik[i][0] - titik[i - 1][0];
+            let dy = titik[i][1] - titik[i - 1][1];
+            let panjang = (dx * dx + dy * dy).sqrt();
+            panjang_segmen.push(panjang);
+            total += panjang;
         }
+
+        // Tangen mentah lalu dihaluskan 3 pass Laplacian supaya tidak ada
+        // patahan sudut antar sub-segmen Catmull-Rom (anti-spike).
+        let mut tangen = tangen_mentah(&titik);
+        for _ in 0..PASS_PENGHALUSAN_NORMAL {
+            tangen = haluskan_medan(&tangen);
+        }
+        let normal: Vec<[f32; 2]> = tangen.iter().map(|t| [-t[1], t[0]]).collect();
+        let lengkung = lengkung_bertanda(&tangen, &panjang_segmen);
+
         Self {
+            pin: pin.to_vec(),
             titik,
-            kumulatif,
+            seg_idx,
+            t_seg,
+            tangen,
+            normal,
+            lengkung,
             total,
         }
     }
 
-    fn segmen(&self, i: usize) -> ([f32; 2], [f32; 2], f32) {
-        let a = self.titik[i];
-        let b = self.titik[i + 1];
-        let dx = b[0] - a[0];
-        let dy = b[1] - a[1];
-        let panjang = (dx * dx + dy * dy).sqrt();
-        let tangen = if panjang > 1e-6 {
-            [dx / panjang, dy / panjang]
-        } else {
-            [1.0, 0.0]
-        };
-        (a, tangen, panjang)
+    /// Pemetaan `(segmen polyline, t lokal)` → `(segmen pin, t lokal pin)`.
+    /// Parameter ini **tidak** memakai persentase panjang kurva sehingga
+    /// menarik satu pin tidak menggeser vertex yang dipetakan ke segmen lain.
+    fn param_pin(&self, segmen: usize, t: f32) -> (usize, f32) {
+        if self.seg_idx.is_empty() {
+            return (0, 0.0);
+        }
+        let i = segmen.min(self.seg_idx.len() - 1);
+        let seg = self.seg_idx[i];
+        let t_lokal = t.clamp(0.0, 1.0);
+        if i + 1 < self.seg_idx.len() {
+            let seg_berikut = self.seg_idx[i + 1];
+            if seg_berikut == seg {
+                return (seg, self.t_seg[i] + (self.t_seg[i + 1] - self.t_seg[i]) * t_lokal);
+            }
+        }
+        (seg, self.t_seg[i] + (1.0 - self.t_seg[i]) * t_lokal)
     }
 
-    /// Proyeksi terdekat sebuah titik ke polyline → `(posisi, tangen satuan, s ternormalisasi)`.
-    fn proyeksi(&self, titik: [f32; 2]) -> ([f32; 2], [f32; 2], f32) {
-        if self.titik.len() < 2 || self.total < 1e-6 {
-            let pos = self.titik.first().copied().unwrap_or(titik);
-            return (pos, [1.0, 0.0], 0.0);
+    /// Posisi kurva pada `(segmen pin, t lokal)`, dievaluasi langsung pada
+    /// titik pin kurva ini (bukan persentase panjang busur).
+    fn posisi_pada(&self, seg_pin: usize, t_pin: f32) -> [f32; 2] {
+        if self.pin.len() < 2 {
+            return self.pin.first().copied().unwrap_or([0.0, 0.0]);
+        }
+        let i = seg_pin.min(self.pin.len() - 2);
+        let (p0, p1, p2, p3) = segmen_catmull_rom(&self.pin, i);
+        catmull_rom(p0, p1, p2, p3, t_pin.clamp(0.0, 1.0))
+    }
+
+    /// Frame ternormalisasi (tangen, normal) pada `(segmen polyline, t lokal)`.
+    fn frame_pada(&self, segmen: usize, t: f32) -> ([f32; 2], [f32; 2]) {
+        if self.titik.len() < 2 {
+            return ([1.0, 0.0], [0.0, 1.0]);
+        }
+        let i = segmen.min(self.titik.len() - 2);
+        let t = t.clamp(0.0, 1.0);
+        let tangen = satuan(lerp2(self.tangen[i], self.tangen[i + 1], t));
+        let normal = satuan(lerp2(self.normal[i], self.normal[i + 1], t));
+        (tangen, normal)
+    }
+
+    /// Lengkung bertanda pada `(segmen polyline, t lokal)`.
+    fn lengkung_pada(&self, segmen: usize, t: f32) -> f32 {
+        if self.lengkung.len() < 2 {
+            return 0.0;
+        }
+        let i = segmen.min(self.lengkung.len() - 2);
+        self.lengkung[i] + (self.lengkung[i + 1] - self.lengkung[i]) * t.clamp(0.0, 1.0)
+    }
+
+    /// Proyeksi terdekat sebuah titik ke polyline $C_0$ (segment-local).
+    fn proyeksi(&self, titik: [f32; 2]) -> ProyeksiKurva {
+        let n = self.titik.len();
+        if n < 2 || self.total < 1e-6 {
+            let posisi = self.titik.first().copied().unwrap_or(titik);
+            let (seg_pin, t_pin) = self.param_pin(0, 0.0);
+            return ProyeksiKurva {
+                posisi,
+                segmen: 0,
+                t: 0.0,
+                seg_pin,
+                t_pin,
+            };
         }
 
-        let mut terbaik = (f32::INFINITY, [0.0f32; 2], [1.0f32, 0.0], 0.0f32);
-        for i in 0..(self.titik.len() - 1) {
-            let (a, tangen, panjang) = self.segmen(i);
-            let ap = [titik[0] - a[0], titik[1] - a[1]];
-            let t = if panjang > 1e-6 {
-                ((ap[0] * tangen[0] + ap[1] * tangen[1]) / panjang).clamp(0.0, 1.0)
+        let mut terbaik = (f32::INFINITY, 0usize, 0.0f32, [0.0f32; 2]);
+        for i in 0..(n - 1) {
+            let a = self.titik[i];
+            let b = self.titik[i + 1];
+            let ex = b[0] - a[0];
+            let ey = b[1] - a[1];
+            let panjang2 = ex * ex + ey * ey;
+            let t = if panjang2 > 1e-12 {
+                (((titik[0] - a[0]) * ex + (titik[1] - a[1]) * ey) / panjang2).clamp(0.0, 1.0)
             } else {
                 0.0
             };
-            let pos = [a[0] + tangen[0] * panjang * t, a[1] + tangen[1] * panjang * t];
-            let jarak_sq = (titik[0] - pos[0]).powi(2) + (titik[1] - pos[1]).powi(2);
-            if jarak_sq < terbaik.0 {
-                let s = ((self.kumulatif[i] + panjang * t) / self.total).clamp(0.0, 1.0);
-                terbaik = (jarak_sq, pos, tangen, s);
+            let posisi = [a[0] + ex * t, a[1] + ey * t];
+            let dx = titik[0] - posisi[0];
+            let dy = titik[1] - posisi[1];
+            let jarak2 = dx * dx + dy * dy;
+            if jarak2 < terbaik.0 {
+                terbaik = (jarak2, i, t, posisi);
             }
         }
-        (terbaik.1, terbaik.2, terbaik.3)
+
+        let (seg_pin, t_pin) = self.param_pin(terbaik.1, terbaik.2);
+        ProyeksiKurva {
+            posisi: terbaik.3,
+            segmen: terbaik.1,
+            t: terbaik.2,
+            seg_pin,
+            t_pin,
+        }
     }
 
-    /// Posisi & tangen satuan pada parameter panjang busur ternormalisasi `s`.
-    fn evaluasi(&self, s: f32) -> ([f32; 2], [f32; 2]) {
-        if self.titik.len() < 2 || self.total < 1e-6 {
-            let pos = self.titik.first().copied().unwrap_or([0.0, 0.0]);
-            return (pos, [1.0, 0.0]);
-        }
-
-        let target = s.clamp(0.0, 1.0) * self.total;
-        let mut indeks = self.titik.len() - 2;
-        for i in 0..(self.titik.len() - 1) {
-            if target <= self.kumulatif[i + 1] + 1e-6 {
-                indeks = i;
-                break;
-            }
-        }
-        let (a, tangen, panjang) = self.segmen(indeks);
-        let t = if panjang > 1e-6 {
-            ((target - self.kumulatif[indeks]) / panjang).clamp(0.0, 1.0)
+    /// Tangen ternormalisasi pada titik ujung pin yang diminta.
+    fn tangen_ujung(&self, indeks_pin: usize) -> [f32; 2] {
+        if indeks_pin == 0 {
+            self.tangen.first().copied().unwrap_or([1.0, 0.0])
         } else {
-            0.0
-        };
-        (
-            [a[0] + tangen[0] * panjang * t, a[1] + tangen[1] * panjang * t],
-            tangen,
-        )
+            self.tangen.last().copied().unwrap_or([1.0, 0.0])
+        }
     }
 }
 
@@ -376,6 +638,8 @@ impl KurvaSampel {
 pub struct SplineSiap {
     awal: KurvaSampel,
     kini: KurvaSampel,
+    /// Aktivitas per pin (`0.0` = diam, `1.0` = sedang ditarik).
+    aktivitas: Vec<f32>,
     lebar_pengaruh: f32,
     kekerasan: f32,
 }
@@ -383,11 +647,10 @@ pub struct SplineSiap {
 impl SplineSiap {
     /// Lihat [`DataSplineDeformer::deformasi_titik_spline`].
     pub fn deformasi(&self, titik_awal: [f32; 2]) -> [f32; 2] {
-        let (pos0, tan0, s) = self.awal.proyeksi(titik_awal);
-        let normal0 = [-tan0[1], tan0[0]];
-        let dx = titik_awal[0] - pos0[0];
-        let dy = titik_awal[1] - pos0[1];
-        // Offset tegak lurus bertanda + sisa offset tangensial (titik di luar ujung kurva).
+        let proy = self.awal.proyeksi(titik_awal);
+        let (tan0, normal0) = self.awal.frame_pada(proy.segmen, proy.t);
+        let dx = titik_awal[0] - proy.posisi[0];
+        let dy = titik_awal[1] - proy.posisi[1];
         let d = dx * normal0[0] + dy * normal0[1];
         let u = dx * tan0[0] + dy * tan0[1];
         let r = (d * d + u * u).sqrt();
@@ -397,32 +660,100 @@ impl SplineSiap {
             return titik_awal;
         }
 
-        let inti = self.kekerasan.clamp(0.0, 1.0) * radius;
-        let bobot = if r <= inti {
-            1.0
-        } else {
-            let jangkauan = radius - inti;
-            if jangkauan <= 1e-5 {
-                0.0
-            } else {
-                let t = ((r - inti) / jangkauan).clamp(0.0, 1.0);
-                1.0 - (t * t * (3.0 - 2.0 * t))
-            }
-        };
+        let bobot = self.bobot_falloff(r, radius) * self.bobot_gerak(proy.seg_pin, proy.t_pin);
         if bobot <= 1e-5 {
             return titik_awal;
         }
 
-        let (pos1, tan1) = self.kini.evaluasi(s);
-        let normal1 = [-tan1[1], tan1[0]];
-        let penuh = [
-            pos1[0] + d * normal1[0] + u * tan1[0],
-            pos1[1] + d * normal1[1] + u * tan1[1],
-        ];
+        let jumlah_pin = self.awal.pin.len();
+        let penuh = if proy.seg_pin == 0 && proy.t_pin <= 1e-6 {
+            self.deformasi_ujung_kaku(titik_awal, 0)
+        } else if jumlah_pin >= 2
+            && proy.seg_pin == jumlah_pin - 2
+            && proy.t_pin >= 1.0 - 1e-6
+        {
+            self.deformasi_ujung_kaku(titik_awal, jumlah_pin - 1)
+        } else {
+            self.deformasi_interior(&proy, d, u)
+        };
 
         [
             titik_awal[0] + (penuh[0] - titik_awal[0]) * bobot,
             titik_awal[1] + (penuh[1] - titik_awal[1]) * bobot,
+        ]
+    }
+
+    /// Bobot radial berdasarkan `Deform Path Width` / `Deform Path Hardness`.
+    fn bobot_falloff(&self, r: f32, radius: f32) -> f32 {
+        let inti = self.kekerasan.clamp(0.0, 1.0) * radius;
+        if r <= inti {
+            return 1.0;
+        }
+        let jangkauan = radius - inti;
+        if jangkauan <= 1e-5 {
+            return 0.0;
+        }
+        let t = ((r - inti) / jangkauan).clamp(0.0, 1.0);
+        1.0 - (t * t * (3.0 - 2.0 * t))
+    }
+
+    /// Bobot gerak lokal: meluruh mulus ke `0.0` di sekitar pin yang diam
+    /// sehingga bagian yang tidak ditarik user tetap diam total.
+    fn bobot_gerak(&self, seg_pin: usize, t_pin: f32) -> f32 {
+        if self.aktivitas.is_empty() {
+            return 0.0;
+        }
+        if self.aktivitas.len() < 2 {
+            return self.aktivitas[0];
+        }
+        let i = seg_pin.min(self.aktivitas.len() - 2);
+        let t = t_pin.clamp(0.0, 1.0);
+        self.aktivitas[i] + (self.aktivitas[i + 1] - self.aktivitas[i]) * t
+    }
+
+    /// Pemetaan interior: posisi pada `(segmen pin, t lokal)` yang sama di $C_1$,
+    /// ditambah offset normal `d` dan sisa offset tangensial `u`.
+    ///
+    /// Offset sisi cekung dibatasi terhadap radius kelengkungan $C_1$ supaya
+    /// vertex dalam tidak melipat melewati pusat lengkung (spike lancip).
+    fn deformasi_interior(&self, proy: &ProyeksiKurva, d: f32, u: f32) -> [f32; 2] {
+        let (tan1, normal1) = self.kini.frame_pada(proy.segmen, proy.t);
+        let pos1 = self.kini.posisi_pada(proy.seg_pin, proy.t_pin);
+
+        let mut d_efektif = d;
+        let lengkung = self.kini.lengkung_pada(proy.segmen, proy.t);
+        if lengkung.abs() > 1e-5 && d * lengkung > 0.0 {
+            let batas = BATAS_KOMPRESI_DALAM / lengkung.abs();
+            if d.abs() > batas {
+                d_efektif = batas.copysign(d);
+            }
+        }
+
+        [
+            pos1[0] + d_efektif * normal1[0] + u * tan1[0],
+            pos1[1] + d_efektif * normal1[1] + u * tan1[1],
+        ]
+    }
+
+    /// Frame kaku di ujung kurva: offset vertex dirotasi bersama orientasi
+    /// tangen ujung tersebut, sehingga ujung lancip `Hair Base` + `Hair Outline`
+    /// selalu menempel presisi (tidak pecah/terbuka).
+    fn deformasi_ujung_kaku(&self, titik_awal: [f32; 2], indeks_pin: usize) -> [f32; 2] {
+        if indeks_pin >= self.awal.pin.len() || indeks_pin >= self.kini.pin.len() {
+            return titik_awal;
+        }
+        let p0 = self.awal.pin[indeks_pin];
+        let p1 = self.kini.pin[indeks_pin];
+        let t0 = self.awal.tangen_ujung(indeks_pin);
+        let t1 = self.kini.tangen_ujung(indeks_pin);
+        let silang = t0[0] * t1[1] - t0[1] * t1[0];
+        let titik_dot = t0[0] * t1[0] + t0[1] * t1[1];
+        let (sin_d, cos_d) = silang.atan2(titik_dot).sin_cos();
+        let vx = titik_awal[0] - p0[0];
+        let vy = titik_awal[1] - p0[1];
+        [
+            p1[0] + vx * cos_d - vy * sin_d,
+            p1[1] + vx * sin_d + vy * cos_d,
         ]
     }
 }
@@ -443,39 +774,11 @@ fn catmull_rom(p0: [f32; 2], p1: [f32; 2], p2: [f32; 2], p3: [f32; 2], t: f32) -
 }
 
 /// Menyampel polyline mulus Catmull-Rom yang melewati setiap titik pin.
-///
-/// Titik phantom di ujung pertama/terakhir menjaga kurva tetap mulus sampai pin terakhir.
 pub fn sampel_kurva_catmull_rom(titik_pin: &[[f32; 2]], subdivisi: usize) -> Vec<[f32; 2]> {
-    if titik_pin.is_empty() {
-        return Vec::new();
-    }
-    if titik_pin.len() == 1 {
-        return vec![titik_pin[0]];
-    }
-
-    let sub = subdivisi.max(2);
-    let n = titik_pin.len();
-    let mut hasil = Vec::with_capacity((n - 1) * sub + 1);
-    for i in 0..(n - 1) {
-        let p1 = titik_pin[i];
-        let p2 = titik_pin[i + 1];
-        let p0 = if i == 0 {
-            [2.0 * p1[0] - p2[0], 2.0 * p1[1] - p2[1]]
-        } else {
-            titik_pin[i - 1]
-        };
-        let p3 = if i + 2 < n {
-            titik_pin[i + 2]
-        } else {
-            [2.0 * p2[0] - p1[0], 2.0 * p2[1] - p1[1]]
-        };
-        for k in 0..sub {
-            let t = k as f32 / sub as f32;
-            hasil.push(catmull_rom(p0, p1, p2, p3, t));
-        }
-    }
-    hasil.push(titik_pin[n - 1]);
-    hasil
+    sampel_kurva_terindeks(titik_pin, subdivisi)
+        .into_iter()
+        .map(|s| s.posisi)
+        .collect()
 }
 
 #[cfg(test)]
@@ -601,5 +904,44 @@ mod uji_kurva_spline {
         assert!((spline.lebar_pengaruh - 200.0).abs() < 1e-6);
         assert!((spline.kekerasan - 0.5).abs() < 1e-6);
         assert_eq!(spline.daftar_pin.len(), 1);
+    }
+
+    #[test]
+    fn uji_tarik_pin_bawah_tidak_menggeser_vertex_atas() {
+        let mut spline = DataSplineDeformer::baru("Hair Base".to_string());
+        spline.daftar_pin = vec![
+            pin([0.0, 0.0]),
+            pin([0.0, 100.0]),
+            pin([0.0, 200.0]),
+            pin([0.0, 300.0]),
+            pin([0.0, 400.0]),
+        ];
+        spline.lebar_pengaruh = 400.0;
+        spline.kekerasan = 0.5;
+        // Hanya pin paling bawah yang ditarik jauh (kasus yang sama di Live2D).
+        spline.daftar_pin[4].posisi_saat_ini = [320.0, 460.0];
+
+        // Vertex di sekitar pin atas yang diam harus tetap di tempatnya.
+        for titik in [
+            [20.0f32, 40.0f32],
+            [-20.0, 90.0],
+            [15.0, 150.0],
+            [-25.0, 130.0],
+            [0.0, 0.0],
+        ] {
+            let hasil = spline.deformasi_titik_spline(titik);
+            assert!(
+                dekat(hasil, titik, 1e-3),
+                "vertex di dekat pin diam tidak boleh ikut bergeser: {titik:?} -> {hasil:?}"
+            );
+        }
+
+        // Vertex di dekat pin yang ditarik tetap harus ikut bergerak.
+        let ujung = [30.0f32, 380.0f32];
+        let hasil_ujung = spline.deformasi_titik_spline(ujung);
+        assert!(
+            !dekat(hasil_ujung, ujung, 1.0),
+            "vertex di ujung kurva yang ditarik harus ikut bergerak: {hasil_ujung:?}"
+        );
     }
 }
