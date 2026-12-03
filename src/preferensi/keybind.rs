@@ -292,14 +292,20 @@ pub enum AksiKeybind {
     MuatRig,
     /// Toggle Universal Transform Gizmo di Viewport.
     ToggleGizmoTransform,
+    /// Membatalkan aksi terakhir (Undo).
+    Undo,
+    /// Mengulang aksi yang dibatalkan (Redo).
+    Redo,
 }
 
 impl AksiKeybind {
-    pub const SEMUA: [AksiKeybind; 4] = [
+    pub const SEMUA: [AksiKeybind; 6] = [
         AksiKeybind::SimpanRig,
         AksiKeybind::SimpanSebagai,
         AksiKeybind::MuatRig,
         AksiKeybind::ToggleGizmoTransform,
+        AksiKeybind::Undo,
+        AksiKeybind::Redo,
     ];
 
     /// Label English yang tampil di Preferences → Keybinds.
@@ -309,6 +315,8 @@ impl AksiKeybind {
             AksiKeybind::SimpanSebagai => "Save As",
             AksiKeybind::MuatRig => "Load",
             AksiKeybind::ToggleGizmoTransform => "Transform Gizmo",
+            AksiKeybind::Undo => "Undo",
+            AksiKeybind::Redo => "Redo",
         }
     }
 }
@@ -366,6 +374,27 @@ impl KeybindKombinasi {
             .join(" + ")
     }
 
+    /// Modifier & tombol utama untuk `egui::InputState::consume_key`.
+    ///
+    /// Kombinasi tanpa tombol keyboard (mis. hanya `CTRL`) tidak bisa dikonsumsi.
+    pub fn modifiers_dan_tombol(&self) -> Option<(egui::Modifiers, egui::Key)> {
+        let aktif = self.tombol_aktif();
+        let kunci = aktif.iter().find_map(|t| t.ke_egui())?;
+        let mut modifiers = egui::Modifiers::NONE;
+        modifiers.ctrl = aktif.contains(&TombolKeybind::Ctrl);
+        modifiers.shift = aktif.contains(&TombolKeybind::Shift);
+        modifiers.alt = aktif.contains(&TombolKeybind::Alt);
+        Some((modifiers, kunci))
+    }
+
+    /// Mengonsumsi kombinasi ini dari input frame ini (event tidak bocor ke handler lain).
+    pub fn konsumsi(&self, input: &mut egui::InputState) -> bool {
+        match self.modifiers_dan_tombol() {
+            Some((modifiers, kunci)) => input.consume_key(modifiers, kunci),
+            None => false,
+        }
+    }
+
     /// `true` bila kombinasi ini cocok dengan input frame ini.
     ///
     /// Syarat: semua tombol non-kosong sedang ditahan, minimal satu di antaranya
@@ -396,6 +425,8 @@ pub struct PetaKeybind {
     pub simpan_sebagai: KeybindKombinasi,
     pub muat_rig: KeybindKombinasi,
     pub toggle_gizmo_transform: KeybindKombinasi,
+    pub undo: KeybindKombinasi,
+    pub redo: KeybindKombinasi,
 }
 
 impl Default for PetaKeybind {
@@ -405,6 +436,8 @@ impl Default for PetaKeybind {
             simpan_sebagai: KeybindKombinasi::default(),
             muat_rig: KeybindKombinasi::default(),
             toggle_gizmo_transform: KeybindKombinasi::baru(vec![TombolKeybind::Q]),
+            undo: KeybindKombinasi::baru(vec![TombolKeybind::Ctrl, TombolKeybind::Z]),
+            redo: KeybindKombinasi::baru(vec![TombolKeybind::Ctrl, TombolKeybind::X]),
         }
     }
 }
@@ -416,6 +449,8 @@ impl PetaKeybind {
             AksiKeybind::SimpanSebagai => &self.simpan_sebagai,
             AksiKeybind::MuatRig => &self.muat_rig,
             AksiKeybind::ToggleGizmoTransform => &self.toggle_gizmo_transform,
+            AksiKeybind::Undo => &self.undo,
+            AksiKeybind::Redo => &self.redo,
         }
     }
 
@@ -425,6 +460,8 @@ impl PetaKeybind {
             AksiKeybind::SimpanSebagai => &mut self.simpan_sebagai,
             AksiKeybind::MuatRig => &mut self.muat_rig,
             AksiKeybind::ToggleGizmoTransform => &mut self.toggle_gizmo_transform,
+            AksiKeybind::Undo => &mut self.undo,
+            AksiKeybind::Redo => &mut self.redo,
         }
     }
 
@@ -445,6 +482,77 @@ impl PetaKeybind {
             }
         }
         hasil
+    }
+}
+
+/// Preset kombinasi Undo / Redo yang bisa dipilih di Preferences → Keybinds.
+///
+/// `Custom` tidak bisa dipilih langsung: nilainya muncul otomatis saat slot user
+/// berbeda dari kedua preset bawaan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PresetKeybind {
+    FikifowDefault,
+    Standard,
+    Custom,
+}
+
+impl PresetKeybind {
+    /// Preset yang bisa dipilih dari dropdown (Custom dihitung otomatis).
+    pub const SEMUA: [PresetKeybind; 2] =
+        [PresetKeybind::FikifowDefault, PresetKeybind::Standard];
+
+    /// Label English untuk dropdown Preferences.
+    pub fn label(&self) -> &'static str {
+        match self {
+            PresetKeybind::FikifowDefault => "FIKIFOW Default (Ctrl+Z / Ctrl+X)",
+            PresetKeybind::Standard => "Standard (Ctrl+Z / Ctrl+Y)",
+            PresetKeybind::Custom => "Custom",
+        }
+    }
+
+    /// Kombinasi Undo milik preset ini (Custom = kombinasi kosong).
+    pub fn undo(&self) -> KeybindKombinasi {
+        match self {
+            PresetKeybind::FikifowDefault => {
+                KeybindKombinasi::baru(vec![TombolKeybind::Ctrl, TombolKeybind::Z])
+            }
+            PresetKeybind::Standard => {
+                KeybindKombinasi::baru(vec![TombolKeybind::Ctrl, TombolKeybind::Z])
+            }
+            PresetKeybind::Custom => KeybindKombinasi::default(),
+        }
+    }
+
+    /// Kombinasi Redo milik preset ini (Custom = kombinasi kosong).
+    pub fn redo(&self) -> KeybindKombinasi {
+        match self {
+            PresetKeybind::FikifowDefault => {
+                KeybindKombinasi::baru(vec![TombolKeybind::Ctrl, TombolKeybind::X])
+            }
+            PresetKeybind::Standard => {
+                KeybindKombinasi::baru(vec![TombolKeybind::Ctrl, TombolKeybind::Y])
+            }
+            PresetKeybind::Custom => KeybindKombinasi::default(),
+        }
+    }
+
+    /// Menerapkan preset ke peta keybind (Custom tidak mengubah apa pun).
+    pub fn terapkan(&self, peta: &mut PetaKeybind) {
+        if *self == PresetKeybind::Custom {
+            return;
+        }
+        peta.undo = self.undo();
+        peta.redo = self.redo();
+    }
+
+    /// Preset yang sedang aktif menurut kombinasi Undo / Redo saat ini.
+    pub fn terdeteksi(peta: &PetaKeybind) -> PresetKeybind {
+        for preset in PresetKeybind::SEMUA {
+            if peta.undo == preset.undo() && peta.redo == preset.redo() {
+                return preset;
+            }
+        }
+        PresetKeybind::Custom
     }
 }
 
@@ -590,6 +698,48 @@ mod tests {
         assert!(!simpan.cocok(&[T::Ctrl, T::S], &[]));
         // Kombinasi kosong tidak pernah cocok.
         assert!(!KeybindKombinasi::default().cocok(&[T::Ctrl], &[T::Ctrl]));
+    }
+
+    #[test]
+    fn uji_preset_undo_redo_dan_deteksi_custom() {
+        let mut peta = PetaKeybind::default();
+        // Default FIKIFOW: Undo CTRL+Z, Redo CTRL+X.
+        assert_eq!(peta.undo.ringkasan(), "CTRL + Z");
+        assert_eq!(peta.redo.ringkasan(), "CTRL + X");
+        assert_eq!(PresetKeybind::terdeteksi(&peta), PresetKeybind::FikifowDefault);
+
+        // Preset Standard: Redo CTRL+Y.
+        PresetKeybind::Standard.terapkan(&mut peta);
+        assert_eq!(peta.undo.ringkasan(), "CTRL + Z");
+        assert_eq!(peta.redo.ringkasan(), "CTRL + Y");
+        assert_eq!(PresetKeybind::terdeteksi(&peta), PresetKeybind::Standard);
+
+        // Slot ubahan manual → Custom otomatis, dan Custom tidak mengubah apa pun.
+        peta.undo = KeybindKombinasi::baru(vec![T::Alt, T::Backspace]);
+        assert_eq!(PresetKeybind::terdeteksi(&peta), PresetKeybind::Custom);
+        let sebelum = peta.clone();
+        PresetKeybind::Custom.terapkan(&mut peta);
+        assert_eq!(peta, sebelum);
+
+        // Reset ke preset FIKIFOW mengembalikan kedua kombinasi.
+        PresetKeybind::FikifowDefault.terapkan(&mut peta);
+        assert_eq!(PresetKeybind::terdeteksi(&peta), PresetKeybind::FikifowDefault);
+        assert_eq!(peta.undo.tombol_aktif(), vec![T::Ctrl, T::Z]);
+    }
+
+    #[test]
+    fn uji_konsumsi_kombinasi_undo_di_input_egui() {
+        let peta = PetaKeybind::default();
+        let (modifiers, tombol) = peta
+            .undo
+            .modifiers_dan_tombol()
+            .expect("CTRL + Z punya tombol keyboard");
+        assert_eq!(tombol, egui::Key::Z);
+        assert!(modifiers.ctrl && !modifiers.shift && !modifiers.alt);
+        // Kombinasi hanya berisi modifier tidak bisa dikonsumsi.
+        assert!(KeybindKombinasi::baru(vec![T::Ctrl])
+            .modifiers_dan_tombol()
+            .is_none());
     }
 
     #[test]

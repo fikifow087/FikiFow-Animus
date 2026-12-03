@@ -2,7 +2,7 @@ use crate::model::{
     dunia_ke_piksel_kanvas, hitung_bobot_vertex, hitung_fk_rantai, hitung_ik_dua_tulang,
     mode_di_titik, pilih_layer_di_titik, posisi_lokal_ke_dunia, terapkan_drag_gizmo,
     titik_di_dalam_kanvas, DragGizmo, GeometriGizmo, ModeDragGizmo, ModeKinematika, NodeHierarki,
-    ProyekAnimus, TipeNode,
+    ProyekAnimus, RiwayatAksi, TipeNode,
 };
 use crate::preferensi::{JenisTema, KonfigurasiTema, PengaturanAplikasi, PenyaringTampilan};
 use crate::ui::gl_renderer::{
@@ -189,6 +189,7 @@ pub fn gambar_viewport(
     state_ui: &mut StateAntarmuka,
     tema: &KonfigurasiTema,
     pengaturan: &mut PengaturanAplikasi,
+    riwayat: &mut RiwayatAksi,
 ) {
     let tampilkan_rulers = pengaturan.tampilkan_rulers;
     let area_penuh = ui.available_rect_before_wrap();
@@ -307,6 +308,8 @@ pub fn gambar_viewport(
         if respon_vp.hovered() {
             if let (Some(info), Some(pos_ptr)) = (info_gizmo.as_ref(), pointer_pos) {
                 if let Some(mode) = mode_di_titik(&info.geometri(), [pos_ptr.x, pos_ptr.y]) {
+                    // Satu langkah Undo untuk seluruh drag gizmo.
+                    riwayat.catat_undo_sebelum_aksi(&*proyek, "transform");
                     let titik_dunia = state_vp.layar_ke_dunia(pusat_vp, pos_ptr);
                     if let Some(node) = proyek.folder_character.cari_node(&info.id_node) {
                         state_vp.drag_gizmo = Some(DragGizmo::baru(
@@ -352,6 +355,7 @@ pub fn gambar_viewport(
                     .and_then(|s| s.daftar_pin.get(indeks))
                     .cloned();
                 if let Some(pin) = pin {
+                    riwayat.catat_undo_sebelum_aksi(&*proyek, "reposition pin");
                     state_vp.pin_spline_sedang_diseret = None;
                     state_vp.drag_reposisi_pin = Some(DragReposisiPin {
                         id_layer_mesh: id_layer,
@@ -510,7 +514,7 @@ pub fn gambar_viewport(
                             id_unik: node.id_unik.clone(),
                             lebar: gambar.lebar,
                             tinggi: gambar.tinggi,
-                            piksel_rgba: piksel.clone(),
+                            piksel_rgba: (**piksel).clone(),
                         });
                     }
                 }
@@ -933,6 +937,7 @@ pub fn gambar_viewport(
             if klik_kanan || klik_kiri_kosong {
                 if let Some(id_terpilih) = proyek.id_terpilih.clone() {
                     if proyek.peta_mesh.contains_key(&id_terpilih) {
+                        riwayat.catat_undo_sebelum_aksi(&*proyek, "add spline pin");
                         if let Some(id_pin) =
                             proyek.tambah_spline_pin_pada_layer(&id_terpilih, pos_dunia)
                         {
@@ -990,6 +995,7 @@ pub fn gambar_viewport(
                 }
             }
             if let Some((id_wd, idx, _)) = kandidat_warp {
+                riwayat.catat_undo_sebelum_aksi(&*proyek, "warp point drag");
                 state_vp.titik_warp_sedang_diseret = Some((id_wd, idx));
             } else {
                 let mut kandidat_spline: Option<(String, usize, f32)> = None;
@@ -1005,6 +1011,7 @@ pub fn gambar_viewport(
                     }
                 }
                 if let Some((id_sp, idx, _)) = kandidat_spline {
+                    riwayat.catat_undo_sebelum_aksi(&*proyek, "spline pin drag");
                     state_vp.pin_spline_sedang_diseret = Some((id_sp, idx));
                 } else if mode_select {
                     let pose_cek = hitung_fk_rantai(&mut proyek.daftar_bone);
@@ -1019,6 +1026,7 @@ pub fn gambar_viewport(
                         }
                     }
                     if let Some((id_b, _)) = kandidat_bone {
+                        riwayat.catat_undo_sebelum_aksi(&*proyek, "bone drag");
                         state_vp.bone_sedang_diseret = Some(id_b);
                     } else {
                         // Tidak mengenai handle rig mana pun → Pixel-Accurate Layer Picking:
@@ -1640,7 +1648,7 @@ fn unggah_tekstur_layer(
                             piksel,
                         )
                     } else {
-                        let mut piksel_opasitas = piksel.clone();
+                        let mut piksel_opasitas = (**piksel).clone();
                         let a_mul = alpha_target as u32;
                         for chunk in piksel_opasitas.chunks_exact_mut(4) {
                             chunk[3] = ((chunk[3] as u32 * a_mul) / 255) as u8;

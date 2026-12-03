@@ -154,7 +154,7 @@ pub fn gambar_panel_hierarki(
                 let (w, h, mask_opt) = node
                     .data_gambar
                     .as_ref()
-                    .map(|g| (g.lebar as f32, g.tinggi as f32, g.mask_alfa.as_ref()))
+                    .map(|g| (g.lebar as f32, g.tinggi as f32, g.mask_alfa.as_deref()))
                     .unwrap_or((180.0, 180.0, None));
                 // Hormati parameter Auto Mesh yang sedang dipakai layer ini
                 // (default hanya bila layer belum pernah diatur di Inspector).

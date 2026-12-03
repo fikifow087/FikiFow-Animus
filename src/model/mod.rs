@@ -7,6 +7,7 @@ pub mod mesh;
 pub mod meshing;
 pub mod pemilihan;
 pub mod proyek;
+pub mod riwayat;
 pub mod spasial;
 pub mod tulang;
 
@@ -18,5 +19,6 @@ pub use mesh::*;
 pub use meshing::{bangun_auto_mesh, bangun_auto_mesh_dengan_mask};
 pub use pemilihan::*;
 pub use proyek::*;
+pub use riwayat::*;
 pub use spasial::*;
 pub use tulang::*;

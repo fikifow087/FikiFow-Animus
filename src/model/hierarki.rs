@@ -123,10 +123,12 @@ impl MaskAlfa {
 pub struct DataGambarLayer {
     pub lebar: u32,
     pub tinggi: u32,
-    /// Piksel RGBA8 (opsional; ditahan agar `View > Smoothing` bisa membangun ulang tekstur)
-    pub piksel_rgba: Option<Vec<u8>>,
+    /// Piksel RGBA8 (opsional; ditahan agar `View > Smoothing` bisa membangun ulang tekstur).
+    /// Dibagi lewat `Arc` agar snapshot Undo/Redo tidak menggandakan buffer gambar.
+    pub piksel_rgba: Option<Arc<Vec<u8>>>,
     /// Mask alpha kecil (<=128x128) yang tetap disimpan di RAM untuk Auto Mesh contour tracing.
-    pub mask_alfa: Option<MaskAlfa>,
+    /// Dibagi lewat `Arc` agar clone node (snapshot Undo/Redo) tetap murah.
+    pub mask_alfa: Option<Arc<MaskAlfa>>,
     /// Cache byte PNG terkompresi (tidak diserialisasi, dibagi antar clone).
     cache_png: Arc<Mutex<Option<Arc<Vec<u8>>>>>,
 }
@@ -147,11 +149,11 @@ impl Clone for DataGambarLayer {
 impl DataGambarLayer {
     /// Membuat data gambar baru dan langsung menyiapkan `mask_alfa` (<=128x128).
     pub fn baru(lebar: u32, tinggi: u32, piksel_rgba: Vec<u8>) -> Self {
-        let mask_alfa = Some(MaskAlfa::dari_rgba(&piksel_rgba, lebar, tinggi));
+        let mask_alfa = Some(Arc::new(MaskAlfa::dari_rgba(&piksel_rgba, lebar, tinggi)));
         Self {
             lebar,
             tinggi,
-            piksel_rgba: Some(piksel_rgba),
+            piksel_rgba: Some(Arc::new(piksel_rgba)),
             mask_alfa,
             cache_png: Arc::new(Mutex::new(None)),
         }
@@ -214,7 +216,7 @@ impl<'de> Deserialize<'de> for DataGambarLayer {
             lebar: mentah.lebar,
             tinggi: mentah.tinggi,
             piksel_rgba: None,
-            mask_alfa: mentah.mask_alfa,
+            mask_alfa: mentah.mask_alfa.map(Arc::new),
             cache_png: Arc::new(Mutex::new(None)),
         };
 
@@ -225,16 +227,20 @@ impl<'de> Deserialize<'de> for DataGambarLayer {
                 decode_png(&bytes).map_err(serde::de::Error::custom)?;
             data.lebar = lebar;
             data.tinggi = tinggi;
-            data.piksel_rgba = Some(piksel);
+            data.piksel_rgba = Some(Arc::new(piksel));
             *data.cache_png.lock().unwrap() = Some(Arc::new(bytes));
         } else if let Some(piksel) = mentah.piksel_rgba {
-            data.piksel_rgba = Some(piksel);
+            data.piksel_rgba = Some(Arc::new(piksel));
         }
 
         // `mask_alfa` tidak ikut disimpan; bangun ulang dari piksel agar Auto Mesh tetap bekerja.
         if data.mask_alfa.is_none() {
             if let Some(ref piksel) = data.piksel_rgba {
-                data.mask_alfa = Some(MaskAlfa::dari_rgba(piksel, data.lebar, data.tinggi));
+                data.mask_alfa = Some(Arc::new(MaskAlfa::dari_rgba(
+                    piksel,
+                    data.lebar,
+                    data.tinggi,
+                )));
             }
         }
         Ok(data)

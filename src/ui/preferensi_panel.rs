@@ -1,6 +1,6 @@
 use crate::preferensi::{
     baca_tombol, simpan_pengaturan, AksiKeybind, ApiGrafis, PetaKeybind, PengaturanAplikasi,
-    TombolKeybind,
+    PresetKeybind, TombolKeybind,
 };
 use crate::ui::StateAntarmuka;
 use egui::Color32;
@@ -287,6 +287,37 @@ fn gambar_tab_keybind(
     ui.add_space(8.0);
 
     let mut peta: PetaKeybind = pengaturan.keybinds.clone();
+
+    // Preset Undo / Redo. `Custom` muncul otomatis saat slot diubah manual.
+    ui.horizontal(|ui| {
+        ui.label("Preset:");
+        let terdeteksi = PresetKeybind::terdeteksi(&peta);
+        egui::ComboBox::from_id_salt("combo_preset_keybind")
+            .selected_text(terdeteksi.label())
+            .show_ui(ui, |ui| {
+                for preset in PresetKeybind::SEMUA {
+                    if ui
+                        .selectable_label(terdeteksi == preset, preset.label())
+                        .clicked()
+                    {
+                        preset.terapkan(&mut peta);
+                        state_ui.keybind_merekam = None;
+                    }
+                }
+                if terdeteksi == PresetKeybind::Custom {
+                    ui.label("Custom (edited manually)");
+                }
+            });
+        if ui
+            .small_button("Reset All to Default")
+            .on_hover_text("Restore every action to its factory key combination")
+            .clicked()
+        {
+            peta = PetaKeybind::default();
+            state_ui.keybind_merekam = None;
+        }
+    });
+    ui.add_space(8.0);
 
     // Mode Listening: tombol pertama yang ditekan pada frame ini masuk ke slot aktif.
     // Ctrl / Shift / Alt dideteksi lewat perubahan status modifier (`keybind_modifier_sebelum`).

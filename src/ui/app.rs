@@ -1,5 +1,5 @@
 use crate::mcp::{mulai_listener_mcp_tcp, JembatanMcp};
-use crate::model::{ModeKerja, ProyekAnimus};
+use crate::model::{ModeKerja, ProyekAnimus, RiwayatAksi};
 use crate::preferensi::{
     baca_tombol, inisialisasi_folder_preferensi, JenisTema, KonfigurasiTema, PengaturanAplikasi,
     PenyaringTampilan,
@@ -22,6 +22,8 @@ pub struct AplikasiAnimus {
     pub proyek_bersama: Arc<Mutex<ProyekAnimus>>,
     pub state_vp: StateViewport,
     pub state_ui: StateAntarmuka,
+    /// Riwayat Undo / Redo (snapshot ringan proyek, buffer piksel dibagi lewat `Arc`).
+    pub riwayat: RiwayatAksi,
     /// Jembatan info & tangkapan layar untuk server MCP (port dari Preferences).
     pub jembatan_mcp: JembatanMcp,
     pub pengaturan: PengaturanAplikasi,
@@ -108,6 +110,7 @@ impl AplikasiAnimus {
             proyek_bersama,
             state_vp,
             state_ui,
+            riwayat: RiwayatAksi::default(),
             jembatan_mcp,
             pengaturan,
             tema_dark,
@@ -119,6 +122,51 @@ impl AplikasiAnimus {
             jalur_file_rig_aktif: None,
             sidik_tersimpan: sidik_awal,
             judul_terakhir: None,
+        }
+    }
+
+    /// Melepas drag titik kontrol yang sedang berjalan di Viewport.
+    ///
+    /// Setelah Undo/Redo indeks pin / titik warp / bone bisa menunjuk objek lain,
+    /// jadi drag aktif harus dibatalkan agar tidak menulis ke target yang salah.
+    fn hentikan_drag_viewport(&mut self) {
+        self.state_vp.titik_warp_sedang_diseret = None;
+        self.state_vp.pin_spline_sedang_diseret = None;
+        self.state_vp.bone_sedang_diseret = None;
+        self.state_vp.drag_reposisi_pin = None;
+        self.state_vp.drag_gizmo = None;
+    }
+
+    /// Mengambil snapshot **sebelum** gesture baru dimulai (klik, awal drag, atau ketikan).
+    ///
+    /// Aman dipanggil setiap frame: selama gesture masih terbuka snapshot tidak diambil
+    /// lagi, sehingga satu kali geser mouse = satu langkah Undo.
+    fn mulai_drag_undo(&mut self, proyek: &ProyekAnimus) {
+        self.riwayat.mulai_drag_undo(proyek, "interaction");
+    }
+
+    /// Menutup gesture; snapshot hanya masuk stack bila isi proyek berubah.
+    fn selesaikan_interaksi_undo(&mut self, proyek: &ProyekAnimus) {
+        self.riwayat.selesaikan_drag(proyek);
+    }
+
+    /// `Edit > Undo` dan shortcut Undo.
+    fn jalankan_undo(&mut self, ctx: &egui::Context, proyek: &mut ProyekAnimus) {
+        if self.riwayat.jalankan_undo(proyek) {
+            self.hentikan_drag_viewport();
+            self.state_ui.perlu_reset_cache_tekstur = true;
+            self.state_ui.tambah_log("UNDO", "Undo: previous state restored.");
+            ctx.request_repaint();
+        }
+    }
+
+    /// `Edit > Redo` dan shortcut Redo.
+    fn jalankan_redo(&mut self, ctx: &egui::Context, proyek: &mut ProyekAnimus) {
+        if self.riwayat.jalankan_redo(proyek) {
+            self.hentikan_drag_viewport();
+            self.state_ui.perlu_reset_cache_tekstur = true;
+            self.state_ui.tambah_log("REDO", "Redo: change re-applied.");
+            ctx.request_repaint();
         }
     }
 
@@ -185,6 +233,7 @@ impl AplikasiAnimus {
                 // Reset dirty flag tekstur (cache GPU + `semua_tekstur_siap`) lalu minta repaint,
                 // supaya layer dari file ikut di-upload & dirender.
                 self.state_ui.perlu_reset_cache_tekstur = true;
+                self.riwayat.bersihkan();
                 self.jalur_file_rig_aktif = Some(jalur.to_path_buf());
                 self.tandai_tersimpan(proyek);
                 self.state_ui
@@ -205,6 +254,17 @@ impl AplikasiAnimus {
         {
             return;
         }
+        // Undo / Redo memakai `consume_key`: event tombol tidak bocor ke handler lain
+        // (mis. Ctrl+X yang juga dibaca sebagai shortcut kanvas).
+        if ctx.input_mut(|i| self.pengaturan.keybinds.undo.konsumsi(i)) {
+            self.jalankan_undo(ctx, proyek);
+            return;
+        }
+        if ctx.input_mut(|i| self.pengaturan.keybinds.redo.konsumsi(i)) {
+            self.jalankan_redo(ctx, proyek);
+            return;
+        }
+
         let kandidat = self.pengaturan.keybinds.semua_tombol_terpakai();
         let (ditahan, baru) = baca_tombol(ctx, self.state_ui.keybind_modifier_sebelum, &kandidat);
         if baru.is_empty() {
@@ -263,6 +323,22 @@ impl eframe::App for AplikasiAnimus {
 
         self.jalankan_keybind(ctx, &mut proyek);
 
+        // Undo / Redo: snapshot diambil sekali di awal gesture (klik, drag, atau
+        // ketikan) lalu didorong ke stack saat mouse dilepas, sehingga satu gestur
+        // hanya menghasilkan satu langkah Undo.
+        let ada_input_baru = ctx.input(|i| {
+            i.pointer.any_pressed()
+                || i.events.iter().any(|e| {
+                    matches!(
+                        e,
+                        egui::Event::Text(_) | egui::Event::Key { pressed: true, .. }
+                    )
+                })
+        });
+        if ada_input_baru {
+            self.mulai_drag_undo(&proyek);
+        }
+
         // Indikator Unsaved Changes: bandingkan isi proyek dengan versi tersimpan.
         self.state_ui.belum_disimpan = proyek.sidik_keadaan() != self.sidik_tersimpan;
 
@@ -291,6 +367,7 @@ impl eframe::App for AplikasiAnimus {
                     ui.menu_button("File", |ui| {
                         if ui.button("New Project").clicked() {
                             *proyek = ProyekAnimus::baru("Untitled Project - FIKIFOW");
+                            self.riwayat.bersihkan();
                             self.jalur_file_rig_aktif = None;
                             self.tandai_tersimpan(&proyek);
                             self.state_vp.tekstur_cache.clear();
@@ -366,6 +443,39 @@ impl eframe::App for AplikasiAnimus {
                         ui.separator();
                         if ui.button("Preferences...").clicked() {
                             self.state_ui.tampilkan_preferensi = true;
+                            ui.close_menu();
+                        }
+                    });
+
+                    ui.menu_button("Edit", |ui| {
+                        let petunjuk_undo = self.pengaturan.keybinds.undo.ringkasan();
+                        if ui
+                            .add_enabled(
+                                self.riwayat.bisa_undo(),
+                                egui::Button::new("Undo").shortcut_text(petunjuk_undo),
+                            )
+                            .on_hover_text(format!(
+                                "{} undo step(s) available",
+                                self.riwayat.jumlah_undo()
+                            ))
+                            .clicked()
+                        {
+                            self.jalankan_undo(ctx, &mut proyek);
+                            ui.close_menu();
+                        }
+                        let petunjuk_redo = self.pengaturan.keybinds.redo.ringkasan();
+                        if ui
+                            .add_enabled(
+                                self.riwayat.bisa_redo(),
+                                egui::Button::new("Redo").shortcut_text(petunjuk_redo),
+                            )
+                            .on_hover_text(format!(
+                                "{} redo step(s) available",
+                                self.riwayat.jumlah_redo()
+                            ))
+                            .clicked()
+                        {
+                            self.jalankan_redo(ctx, &mut proyek);
                             ui.close_menu();
                         }
                     });
@@ -540,6 +650,7 @@ impl eframe::App for AplikasiAnimus {
                     &mut self.state_ui,
                     &tema_klon,
                     &mut self.pengaturan,
+                    &mut self.riwayat,
                 );
             });
 
@@ -562,6 +673,11 @@ impl eframe::App for AplikasiAnimus {
             self.state_ui.reset_jalur_rig = false;
             self.jalur_file_rig_aktif = None;
             ctx.request_repaint();
+        }
+
+        // Gesture selesai (tombol mouse dilepas): catat langkah Undo bila proyek berubah.
+        if ctx.input(|i| i.pointer.any_released()) {
+            self.selesaikan_interaksi_undo(&proyek);
         }
 
         // Status modifier frame ini untuk mendeteksi penekanan Ctrl / Shift / Alt berikutnya.

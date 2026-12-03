@@ -178,7 +178,7 @@ fn gambar_inspector_layer(
                         lebar,
                         tinggi,
                         &param,
-                        mask_alfa.as_ref(),
+                        mask_alfa.as_deref(),
                     );
                     state_ui.atur_parameter_auto_mesh(id_layer, param.clone());
                     state_ui.tambah_log(
