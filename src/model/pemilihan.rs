@@ -269,10 +269,7 @@ pub fn pilih_layer_di_titik(proyek: &ProyekAnimus, titik_dunia: [f32; 2]) -> Opt
             continue;
         }
         let mesh = proyek.peta_mesh.get(&node.id_unik);
-        let spline = proyek
-            .daftar_spline_deformer
-            .iter()
-            .find(|s| s.id_layer_mesh == node.id_unik);
+        let spline = proyek.cari_spline_efektif_layer(&node.id_unik);
         let warp = proyek
             .daftar_warp_deformer
             .iter()
@@ -301,7 +298,10 @@ pub fn pilih_layer_di_titik(proyek: &ProyekAnimus, titik_dunia: [f32; 2]) -> Opt
 #[cfg(test)]
 mod tests {
     use super::{alfa_efektif_piksel, pilih_layer_di_titik, uv_di_layer};
-    use crate::model::{DataGambarLayer, NodeHierarki, ProyekAnimus, TipeNode};
+    use crate::model::{
+        bangun_auto_mesh, DataGambarLayer, DataMesh, DataSplineDeformer, NodeHierarki, ParameterAutoMesh,
+        PinSpline, ProyekAnimus, TipeNode,
+    };
 
     /// Layer 10x10 dengan alpha per piksel sesuai `pola(x, y)`.
     fn layer_dengan_alpha(id: &str, pola: impl Fn(u32, u32) -> u8) -> NodeHierarki {
@@ -400,5 +400,47 @@ mod tests {
         assert!(alfa_efektif_piksel(gambar, [0.3, 0.5], 0.01) <= super::AMBANG_ALFA_PICK);
         // px 7 = transparan.
         assert_eq!(alfa_efektif_piksel(gambar, [0.7, 0.5], 1.0), 0);
+    }
+
+    #[test]
+    fn picking_terhubung_spline_mendeteksi_layer_terdeformasi() {
+        let mut proyek = ProyekAnimus::baru("Picking Linker");
+        let outline = layer_dengan_alpha("Hair Outline", |_, _| 255);
+        let base = layer_dengan_alpha("Hair Base", |_, _| 0);
+        // Hair Outline di depan.
+        proyek.folder_character.daftar_anak.push(outline);
+        proyek.folder_character.daftar_anak.push(base);
+
+        proyek.peta_mesh.insert(
+            "Hair Outline".to_string(),
+            bangun_auto_mesh("Hair Outline", 10.0, 10.0, &ParameterAutoMesh::default()),
+        );
+        proyek.peta_mesh.insert(
+            "Hair Base".to_string(),
+            bangun_auto_mesh("Hair Base", 10.0, 10.0, &ParameterAutoMesh::default()),
+        );
+        proyek
+            .peta_mesh
+            .get_mut("Hair Outline")
+            .unwrap()
+            .spline_mesh_linker_ke = Some("Hair Base".to_string());
+
+        let mut spline = DataSplineDeformer::baru("Hair Base".to_string());
+        spline.daftar_pin.push(PinSpline {
+            id_unik: "p1".to_string(),
+            posisi_awal: [-5.0, 0.0],
+            posisi_saat_ini: [45.0, 0.0],
+        });
+        spline.daftar_pin.push(PinSpline {
+            id_unik: "p2".to_string(),
+            posisi_awal: [5.0, 0.0],
+            posisi_saat_ini: [55.0, 0.0],
+        });
+        proyek.daftar_spline_deformer.push(spline);
+
+        assert_eq!(
+            pilih_layer_di_titik(&proyek, [50.0, 0.0]).as_deref(),
+            Some("Hair Outline")
+        );
     }
 }

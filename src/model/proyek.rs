@@ -139,6 +139,7 @@ impl ProyekAnimus {
             for t in &mesh.daftar_segitiga {
                 t.indeks.hash(&mut hasher);
             }
+            mesh.spline_mesh_linker_ke.hash(&mut hasher);
         }
 
         for bone in &self.daftar_bone {
@@ -185,6 +186,32 @@ impl ProyekAnimus {
         }
 
         hasher.finish()
+    }
+
+    /// Mencari Spline Deformer efektif milik sebuah layer.
+    ///
+    /// Jika layer memiliki Spline Deformer sendiri, kembalikan miliknya.
+    /// Jika tidak, ikuti `spline_mesh_linker_ke` pada mesh layer (dengan validasi
+    /// anti self-link/siklus) dan kembalikan Spline Deformer milik layer sumber.
+    pub fn cari_spline_efektif_layer(&self, id_layer: &str) -> Option<&DataSplineDeformer> {
+        if let Some(spline) = self
+            .daftar_spline_deformer
+            .iter()
+            .find(|s| s.id_layer_mesh == id_layer)
+        {
+            return Some(spline);
+        }
+        let id_sumber = self
+            .peta_mesh
+            .get(id_layer)?
+            .spline_mesh_linker_ke
+            .as_deref()?;
+        if id_sumber == id_layer {
+            return None;
+        }
+        self.daftar_spline_deformer
+            .iter()
+            .find(|s| s.id_layer_mesh == id_sumber)
     }
 
     /// Mencari node secara mutable di mana saja dalam ketiga root folder.
@@ -374,6 +401,12 @@ impl ProyekAnimus {
         self.daftar_bone.retain(|b| !id_terhapus.contains(&b.id_unik));
         self.daftar_warp_deformer
             .retain(|w| !id_terhapus.contains(&w.id_unik));
+        // Bersihkan referensi Spline Mesh Linker yang menunjuk ke layer/node yang dihapus.
+        for mesh in self.peta_mesh.values_mut() {
+            if id_terhapus.contains(mesh.spline_mesh_linker_ke.as_deref().unwrap_or("")) {
+                mesh.spline_mesh_linker_ke = None;
+            }
+        }
         if self
             .id_terpilih
             .as_ref()
@@ -453,6 +486,12 @@ impl ProyekAnimus {
         let jumlah = (jumlah_titik, jumlah_segitiga, jumlah_pin);
 
         self.kembalikan_ke_state_awal(id_layer);
+        // Bersihkan referensi Spline Mesh Linker yang menunjuk ke layer yang mesh-nya dihapus.
+        for mesh in self.peta_mesh.values_mut() {
+            if mesh.spline_mesh_linker_ke.as_deref() == Some(id_layer) {
+                mesh.spline_mesh_linker_ke = None;
+            }
+        }
         for wd in self
             .daftar_warp_deformer
             .iter_mut()
@@ -626,7 +665,7 @@ fn hash_node_hierarki<H: Hasher>(hasher: &mut H, node: &NodeHierarki) {
 #[cfg(test)]
 mod tests {
     use super::ProyekAnimus;
-    use crate::model::{DataGambarLayer, NodeHierarki, TipeNode};
+    use crate::model::{DataGambarLayer, DataMesh, DataSplineDeformer, NodeHierarki, PinSpline, TipeNode};
 
     fn gambar_uji(lebar: u32, tinggi: u32) -> DataGambarLayer {
         let mut rgba = vec![0u8; (lebar * tinggi * 4) as usize];
@@ -729,5 +768,78 @@ mod tests {
             .unwrap()
             .opasitas_persen = 42.0;
         assert_ne!(sidik_awal, proyek.sidik_keadaan(), "edit harus menandai dirty");
+    }
+
+    #[test]
+    fn uji_cari_spline_efektif_layer_linker() {
+        let mut proyek = ProyekAnimus::baru("Linker Test");
+
+        // Layer sumber dengan mesh + spline pin.
+        let mut node_base = NodeHierarki::buat_node_baru("Hair Base".to_string(), TipeNode::RasterLayer);
+        proyek.folder_character.daftar_anak.push(node_base);
+        proyek.peta_mesh.insert(
+            "Hair Base".to_string(),
+            DataMesh {
+                id_layer: "Hair Base".to_string(),
+                lebar_layer: 10.0,
+                tinggi_layer: 10.0,
+                parameter: crate::model::ParameterAutoMesh::default(),
+                daftar_vertex: Vec::new(),
+                daftar_segitiga: Vec::new(),
+                spline_mesh_linker_ke: None,
+            },
+        );
+        let mut spline_base = DataSplineDeformer::baru("Hair Base".to_string());
+        spline_base.daftar_pin.push(PinSpline {
+            id_unik: "pin1".to_string(),
+            posisi_awal: [0.0, 0.0],
+            posisi_saat_ini: [0.0, 0.0],
+        });
+        proyek.daftar_spline_deformer.push(spline_base);
+
+        // Layer target dengan mesh yang ditautkan.
+        let mut node_outline = NodeHierarki::buat_node_baru("Hair Outline".to_string(), TipeNode::RasterLayer);
+        proyek.folder_character.daftar_anak.push(node_outline);
+        proyek.peta_mesh.insert(
+            "Hair Outline".to_string(),
+            DataMesh {
+                id_layer: "Hair Outline".to_string(),
+                lebar_layer: 10.0,
+                tinggi_layer: 10.0,
+                parameter: crate::model::ParameterAutoMesh::default(),
+                daftar_vertex: Vec::new(),
+                daftar_segitiga: Vec::new(),
+                spline_mesh_linker_ke: Some("Hair Base".to_string()),
+            },
+        );
+
+        // Resolusi: mengembalikan spline milik Hair Base.
+        let efektif = proyek.cari_spline_efektif_layer("Hair Outline");
+        assert!(efektif.is_some());
+        assert_eq!(efektif.unwrap().id_layer_mesh, "Hair Base");
+
+        // Lepas link -> None (tidak ada spline sendiri).
+        proyek
+            .peta_mesh
+            .get_mut("Hair Outline")
+            .unwrap()
+            .spline_mesh_linker_ke = None;
+        assert!(proyek.cari_spline_efektif_layer("Hair Outline").is_none());
+
+        // Layer sumber tidak ada -> None.
+        proyek
+            .peta_mesh
+            .get_mut("Hair Outline")
+            .unwrap()
+            .spline_mesh_linker_ke = Some("TidakAda".to_string());
+        assert!(proyek.cari_spline_efektif_layer("Hair Outline").is_none());
+
+        // Self-link ditolak.
+        proyek
+            .peta_mesh
+            .get_mut("Hair Outline")
+            .unwrap()
+            .spline_mesh_linker_ke = Some("Hair Outline".to_string());
+        assert!(proyek.cari_spline_efektif_layer("Hair Outline").is_none());
     }
 }

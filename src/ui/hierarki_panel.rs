@@ -4,7 +4,7 @@ use crate::model::{
 };
 use crate::ui::StateAntarmuka;
 use egui::{Color32, RichText, Sense, Ui};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// Merah untuk 3 root folder bawaan sistem (Character / Bone / Warp Deformer) — immutable.
 const WARNA_ROOT_SISTEM: Color32 = Color32::from_rgb(220, 60, 60);
@@ -84,6 +84,14 @@ pub fn gambar_panel_hierarki(
     let mut aksi = AksiKonteksHierarki::TidakAda;
     let id_terpakai = proyek.kumpulkan_semua_id();
 
+    // Peta layer -> layer sumber Spline Mesh Linker (untuk badge di Hierarchy).
+    let mut link_map: HashMap<String, String> = HashMap::new();
+    for (id, mesh) in &proyek.peta_mesh {
+        if let Some(src) = &mesh.spline_mesh_linker_ke {
+            link_map.insert(id.clone(), src.clone());
+        }
+    }
+
     egui::ScrollArea::vertical().show(ui, |ui| {
         // 1. Character (Immutable Root Folder)
         gambar_root_folder(
@@ -94,6 +102,7 @@ pub fn gambar_panel_hierarki(
             state_ui,
             &id_terpakai,
             &mut aksi,
+            &link_map,
         );
 
         ui.add_space(4.0);
@@ -107,6 +116,7 @@ pub fn gambar_panel_hierarki(
             state_ui,
             &id_terpakai,
             &mut aksi,
+            &link_map,
         );
 
         ui.add_space(4.0);
@@ -120,6 +130,7 @@ pub fn gambar_panel_hierarki(
             state_ui,
             &id_terpakai,
             &mut aksi,
+            &link_map,
         );
     });
 
@@ -221,6 +232,7 @@ fn gambar_root_folder(
     state_ui: &mut StateAntarmuka,
     _id_terpakai: &HashSet<String>,
     aksi: &mut AksiKonteksHierarki,
+    link_map: &HashMap<String, String>,
 ) {
     // Warna merah untuk root folder sistem agar jelas tidak bisa dihapus.
     let label_root = format!("📁 {} ({})", kategori.nama_tampilan(), folder.daftar_anak.len());
@@ -245,6 +257,7 @@ fn gambar_root_folder(
                 id_terpilih,
                 state_ui,
                 aksi,
+                link_map,
             );
         }
     });
@@ -265,6 +278,7 @@ fn gambar_item_node(
     id_terpilih: &mut Option<String>,
     state_ui: &mut StateAntarmuka,
     aksi: &mut AksiKonteksHierarki,
+    link_map: &HashMap<String, String>,
 ) {
     let ikon = match node.tipe {
         TipeNode::Group => "📂",
@@ -339,6 +353,18 @@ fn gambar_item_node(
 
     let btn_respon = respon.inner;
 
+    // Badge Spline Mesh Linker (jika layer terhubung ke spline layer lain).
+    if node.tipe == TipeNode::RasterLayer {
+        if let Some(src) = link_map.get(&node.id_unik) {
+            ui.label(
+                RichText::new(format!("🔗 {}", src))
+                    .small()
+                    .color(Color32::from_rgb(100, 180, 255)),
+            )
+            .on_hover_text(format!("Spline Mesh Linker -> {}", src));
+        }
+    }
+
     // Seleksi dari Viewport: gulir panel agar node ini terlihat.
     if state_ui.id_baru_dipilih_viewport.as_deref() == Some(node.id_unik.as_str()) {
         btn_respon.scroll_to_me(Some(egui::Align::Center));
@@ -398,6 +424,7 @@ fn gambar_item_node(
                     id_terpilih,
                     state_ui,
                     aksi,
+                    link_map,
                 );
             }
         });

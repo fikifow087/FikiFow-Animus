@@ -341,6 +341,89 @@ fn gambar_inspector_layer(
             }
         });
 
+    // ── Spline Mesh Linker (transfer deformasi spline antar-layer) ──
+    egui::CollapsingHeader::new("Spline Mesh Linker")
+        .default_open(true)
+        .show(ui, |ui| {
+            if !proyek.peta_mesh.contains_key(id_layer) {
+                ui.label("Spline Mesh Linker: Generate Mesh first to link spline deformation");
+                return;
+            }
+
+            let link_sekarang = proyek
+                .peta_mesh
+                .get(id_layer)
+                .and_then(|m| m.spline_mesh_linker_ke.clone());
+
+            let mut daftar_raster: Vec<String> = Vec::new();
+            kumpulkan_id_raster(&proyek.folder_character, &mut daftar_raster);
+            let daftar_sumber: Vec<String> = daftar_raster
+                .into_iter()
+                .filter(|id| id != id_layer && proyek.peta_mesh.contains_key(id))
+                .collect();
+
+            let mut pilihan_baru: Option<Option<String>> = None;
+            let teks = link_sekarang
+                .clone()
+                .unwrap_or_else(|| "None (Unlinked)".to_string());
+            egui::ComboBox::from_id_salt("combo_spline_mesh_linker")
+                .selected_text(&teks)
+                .show_ui(ui, |ui| {
+                    if ui
+                        .selectable_label(link_sekarang.is_none(), "None (Unlinked)")
+                        .clicked()
+                    {
+                        pilihan_baru = Some(None);
+                    }
+                    for id in &daftar_sumber {
+                        if ui
+                            .selectable_label(
+                                link_sekarang.as_deref() == Some(id.as_str()),
+                                id,
+                            )
+                            .clicked()
+                        {
+                            pilihan_baru = Some(Some(id.clone()));
+                        }
+                    }
+                });
+
+            if ui.button("Unlink").clicked() {
+                pilihan_baru = Some(None);
+            }
+
+            if let Some(val) = pilihan_baru {
+                if val != link_sekarang {
+                    if let Some(mesh) = proyek.peta_mesh.get_mut(id_layer) {
+                        mesh.spline_mesh_linker_ke = val;
+                    }
+                    state_ui.belum_disimpan = true;
+                }
+            }
+
+            let link_aktif = proyek
+                .peta_mesh
+                .get(id_layer)
+                .and_then(|m| m.spline_mesh_linker_ke.clone());
+            if let Some(src) = link_aktif {
+                let has_spline = proyek
+                    .daftar_spline_deformer
+                    .iter()
+                    .any(|s| s.id_layer_mesh == src);
+                if has_spline {
+                    ui.label(
+                        RichText::new(format!("🔗 Linked to Spline: {}", src))
+                            .color(Color32::from_rgb(70, 210, 110)),
+                    );
+                } else {
+                    ui.colored_label(
+                        Color32::from_rgb(230, 75, 75),
+                        format!("🔗 Linked to Spline: {} (source has no active spline pins)", src),
+                    );
+                }
+            }
+        });
+
     // Alat Weight Paint & Spline Mesh Deformer
     if proyek.peta_mesh.contains_key(id_layer) {
         egui::CollapsingHeader::new("Deformation Tools")

@@ -67,6 +67,9 @@ pub struct DataMesh {
     pub parameter: ParameterAutoMesh,
     pub daftar_vertex: Vec<VertexMesh>,
     pub daftar_segitiga: Vec<SegitigaMesh>,
+    /// ID layer sumber yang Spline Deformer-nya ditautkan untuk ikut mendeformasi mesh ini.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spline_mesh_linker_ke: Option<String>,
 }
 
 impl DataMesh {
@@ -144,5 +147,28 @@ mod tests {
             serde_json::from_str(json_vertex).expect("VertexMesh lama harus tetap terbaca");
         assert!(v.adalah_outline);
         assert!(!v.adalah_batas_siluet);
+    }
+
+    #[test]
+    fn uji_spline_mesh_linker_kompatibilitas_lama() {
+        // DataMesh lama tanpa field spline_mesh_linker_ke harus menghasilkan None.
+        let json = r#"{
+            "id_layer": "Rambut",
+            "lebar_layer": 128.0,
+            "tinggi_layer": 128.0,
+            "daftar_vertex": [],
+            "daftar_segitiga": []
+        }"#;
+        let mesh: DataMesh = serde_json::from_str(json).expect("mesh lama harus terbaca");
+        assert_eq!(mesh.spline_mesh_linker_ke, None);
+
+        // Round-trip: nilai Some("Hair Base") dipertahankan.
+        let mut mesh2 = mesh.clone();
+        mesh2.spline_mesh_linker_ke = Some("Hair Base".to_string());
+        let json2 = serde_json::to_string(&mesh2).expect("mesh harus bisa diserialisasi");
+        assert!(json2.contains("\"spline_mesh_linker_ke\":\"Hair Base\""));
+        let pulih: DataMesh =
+            serde_json::from_str(&json2).expect("mesh hasil save harus terbaca");
+        assert_eq!(pulih.spline_mesh_linker_ke, Some("Hair Base".to_string()));
     }
 }

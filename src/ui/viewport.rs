@@ -384,10 +384,7 @@ pub fn gambar_viewport(
                 .all(|m| proyek.apakah_layer_ada_di_character(m));
 
         // Cari Spline & Warp Deformer yang terikat pada layer ini (dipakai baik untuk tekstur maupun wireframe)
-        let spline_opt = proyek
-            .daftar_spline_deformer
-            .iter()
-            .find(|s| s.id_layer_mesh == node.id_unik);
+        let spline_opt = proyek.cari_spline_efektif_layer(&node.id_unik);
         let warp_opt = proyek
             .daftar_warp_deformer
             .iter()
@@ -664,10 +661,7 @@ pub fn gambar_viewport(
         if !node.terlihat {
             continue;
         }
-        let spline_opt = proyek
-            .daftar_spline_deformer
-            .iter()
-            .find(|s| s.id_layer_mesh == node.id_unik);
+        let spline_opt = proyek.cari_spline_efektif_layer(&node.id_unik);
         let warp_opt = proyek
             .daftar_warp_deformer
             .iter()

@@ -176,6 +176,7 @@ pub fn bangun_auto_mesh_dengan_mask(
         parameter: parameter.clone(),
         daftar_vertex,
         daftar_segitiga,
+        spline_mesh_linker_ke: None,
     }
 }
 
@@ -238,6 +239,7 @@ pub fn cerminkan_mesh_simetri_x(
         parameter: mesh_sumber.parameter.clone(),
         daftar_vertex,
         daftar_segitiga,
+        spline_mesh_linker_ke: None,
     }
 }
 
