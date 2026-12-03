@@ -1052,6 +1052,8 @@ pub fn gambar_viewport(
             rect_kerja,
             tinggi_tab,
             ukuran_ruler,
+            proyek.lebar_kanvas as f32,
+            proyek.tinggi_kanvas as f32,
             state_vp,
             &palet,
         );
@@ -1090,7 +1092,6 @@ pub fn gambar_viewport(
     // Toolbar vertikal mengambang di bawah kontrol Canvas (dock slot tombol Viewport).
     egui::Area::new(egui::Id::new("toolbar_vertikal_vp"))
         .fixed_pos(Pos2::new(rect_kerja.min.x + 8.0, rect_kerja.min.y + 46.0))
-        .order(egui::Order::Foreground)
         .show(ctx, |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 ui.vertical(|ui| {
@@ -1430,51 +1431,182 @@ fn gambar_checkerboard(
     }
 }
 
+/// Jarak minimum antar-label mayor di ruler (piksel layar) agar angka tidak menumpuk.
+const SPASI_MIN_LABEL_RULER: f32 = 64.0;
+
+/// Jumlah tick minor di antara dua tick mayor.
+const SUBDIVISI_TICK_RULER: i64 = 5;
+
+/// Batas jumlah tick per frame agar ruler tidak pernah loop liar (zoom/pan ekstrem).
+const BATAS_ITERASI_RULER: i64 = 4096;
+
+/// Menghitung jarak tick mayor di ruler (satuan dokumen) untuk zoom saat ini.
+///
+/// Langkah selalu berbentuk `1/2/5 × 10^n` supaya angka mudah dibaca, dan dipilih
+/// nilai terkecil yang masih memberi jarak label di layar >= `spasi_min_piksel`.
+fn hitung_langkah_ruler(zoom: f32, spasi_min_piksel: f32) -> f32 {
+    let zoom = zoom.max(1e-4);
+    let mentah = (spasi_min_piksel / zoom).max(1e-4);
+    let basis = 10f32.powf(mentah.log10().floor());
+    let ternormal = mentah / basis;
+    let kelipatan = if ternormal <= 1.0 {
+        1.0
+    } else if ternormal <= 2.0 {
+        2.0
+    } else if ternormal <= 5.0 {
+        5.0
+    } else {
+        10.0
+    };
+    kelipatan * basis
+}
+
+/// Koordinat dokumen (0 = pojok kiri-atas kanvas) → piksel layar pada satu sumbu.
+fn dokumen_ke_layar(pusat: f32, pan: f32, zoom: f32, setengah_kanvas: f32, nilai: f32) -> f32 {
+    pusat + pan + (nilai - setengah_kanvas) * zoom.max(1e-4)
+}
+
+/// Kebalikan [`dokumen_ke_layar`]: piksel layar → koordinat dokumen pada satu sumbu.
+fn layar_ke_dokumen(pusat: f32, pan: f32, zoom: f32, setengah_kanvas: f32, piksel: f32) -> f32 {
+    (piksel - pusat - pan) / zoom.max(1e-4) + setengah_kanvas
+}
+
+/// Format angka ruler: bulat bila mendekati bilangan bulat (mis. `500`), selain itu satu desimal.
+fn format_nilai_ruler(nilai: f32) -> String {
+    if (nilai - nilai.round()).abs() < 1e-3 {
+        format!("{}", nilai.round() as i64)
+    } else {
+        format!("{:.1}", nilai)
+    }
+}
+
+/// Menggambar Ruler atas & kiri dengan tick adaptif mengikuti zoom.
+///
+/// Angka memakai **koordinat dokumen** (0 di pojok kiri-atas kanvas, seperti Affinity),
+/// bukan koordinat dunia yang berpusat di tengah kanvas.
 fn gambar_rulers(
     painter: &egui::Painter,
     area_penuh: Rect,
     rect_kerja: Rect,
     tinggi_tab: f32,
     ukuran_ruler: f32,
+    lebar_kanvas: f32,
+    tinggi_kanvas: f32,
     state_vp: &StateViewport,
     palet: &PaletViewport,
 ) {
-    let bg_ruler = palet.bg_ruler;
     let garis_ruler = palet.garis_ruler;
+    let sudut_ruler = Rect::from_min_max(
+        Pos2::new(area_penuh.min.x, area_penuh.min.y + tinggi_tab),
+        Pos2::new(
+            area_penuh.min.x + ukuran_ruler,
+            area_penuh.min.y + tinggi_tab + ukuran_ruler,
+        ),
+    );
     let ruler_atas = Rect::from_min_max(
         Pos2::new(area_penuh.min.x + ukuran_ruler, area_penuh.min.y + tinggi_tab),
-        Pos2::new(area_penuh.max.x, area_penuh.min.y + tinggi_tab + ukuran_ruler),
+        Pos2::new(
+            area_penuh.max.x,
+            area_penuh.min.y + tinggi_tab + ukuran_ruler,
+        ),
     );
     let ruler_kiri = Rect::from_min_max(
         Pos2::new(area_penuh.min.x, area_penuh.min.y + tinggi_tab + ukuran_ruler),
         Pos2::new(area_penuh.min.x + ukuran_ruler, area_penuh.max.y),
     );
-    painter.rect_filled(ruler_atas, 0.0, bg_ruler);
-    painter.rect_filled(ruler_kiri, 0.0, bg_ruler);
+    painter.rect_filled(sudut_ruler, 0.0, palet.bg_ruler);
+    painter.rect_filled(ruler_atas, 0.0, palet.bg_ruler);
+    painter.rect_filled(ruler_kiri, 0.0, palet.bg_ruler);
 
     let pusat_vp = rect_kerja.center();
-    let langkah_dunia = 100.0f32;
-    for i in -12..=12 {
-        let nilai = i as f32 * langkah_dunia;
-        let pos_layar = state_vp.dunia_ke_layar(pusat_vp, [nilai, nilai]);
-        if pos_layar.x >= ruler_atas.min.x && pos_layar.x <= ruler_atas.max.x {
-            painter.line_segment(
-                [Pos2::new(pos_layar.x, ruler_atas.max.y - 6.0), Pos2::new(pos_layar.x, ruler_atas.max.y)],
-                Stroke::new(1.0, garis_ruler),
-            );
-            painter.text(
-                Pos2::new(pos_layar.x + 2.0, ruler_atas.min.y + 2.0),
-                egui::Align2::LEFT_TOP,
-                format!("{}", nilai as i32),
-                egui::FontId::proportional(9.0),
-                garis_ruler,
-            );
+    let zoom = state_vp.zoom.max(1e-4);
+    let langkah_mayor = hitung_langkah_ruler(zoom, SPASI_MIN_LABEL_RULER);
+    let langkah_minor = langkah_mayor / SUBDIVISI_TICK_RULER as f32;
+    let font_label = egui::FontId::proportional(9.0);
+
+    // === Ruler atas (sumbu X dokumen) ===
+    let setengah_x = lebar_kanvas * 0.5;
+    let dok_awal_x =
+        layar_ke_dokumen(pusat_vp.x, state_vp.pan.x, zoom, setengah_x, ruler_atas.min.x);
+    let dok_akhir_x =
+        layar_ke_dokumen(pusat_vp.x, state_vp.pan.x, zoom, setengah_x, ruler_atas.max.x);
+    if dok_awal_x.is_finite() && dok_akhir_x.is_finite() {
+        let k_awal = (dok_awal_x / langkah_minor).ceil() as i64;
+        let k_akhir = (dok_akhir_x / langkah_minor).floor() as i64;
+        if k_akhir >= k_awal && k_akhir - k_awal <= BATAS_ITERASI_RULER {
+            for k in k_awal..=k_akhir {
+                let mayor = k % SUBDIVISI_TICK_RULER == 0;
+                let nilai = k as f32 * langkah_minor;
+                let x = dokumen_ke_layar(pusat_vp.x, state_vp.pan.x, zoom, setengah_x, nilai);
+                if !x.is_finite() {
+                    break;
+                }
+                let panjang_tick = if mayor { 8.0_f32 } else { 4.0_f32 };
+                painter.line_segment(
+                    [
+                        Pos2::new(x, ruler_atas.max.y - panjang_tick),
+                        Pos2::new(x, ruler_atas.max.y),
+                    ],
+                    Stroke::new(1.0_f32, garis_ruler),
+                );
+                // Label yang akan terpotong tepi ruler dilewati agar tidak meluber.
+                if mayor && x >= ruler_atas.min.x + 12.0 && x <= ruler_atas.max.x - 12.0 {
+                    painter.text(
+                        Pos2::new(x, ruler_atas.min.y + 2.0),
+                        egui::Align2::CENTER_TOP,
+                        format_nilai_ruler(nilai),
+                        font_label.clone(),
+                        garis_ruler,
+                    );
+                }
+            }
         }
-        if pos_layar.y >= ruler_kiri.min.y && pos_layar.y <= ruler_kiri.max.y {
-            painter.line_segment(
-                [Pos2::new(ruler_kiri.max.x - 6.0, pos_layar.y), Pos2::new(ruler_kiri.max.x, pos_layar.y)],
-                Stroke::new(1.0, garis_ruler),
-            );
+    }
+
+    // === Ruler kiri (sumbu Y dokumen), angka diputar -90° agar terbaca dari bawah ===
+    let setengah_y = tinggi_kanvas * 0.5;
+    let dok_awal_y =
+        layar_ke_dokumen(pusat_vp.y, state_vp.pan.y, zoom, setengah_y, ruler_kiri.min.y);
+    let dok_akhir_y =
+        layar_ke_dokumen(pusat_vp.y, state_vp.pan.y, zoom, setengah_y, ruler_kiri.max.y);
+    if dok_awal_y.is_finite() && dok_akhir_y.is_finite() {
+        let k_awal = (dok_awal_y / langkah_minor).ceil() as i64;
+        let k_akhir = (dok_akhir_y / langkah_minor).floor() as i64;
+        if k_akhir >= k_awal && k_akhir - k_awal <= BATAS_ITERASI_RULER {
+            for k in k_awal..=k_akhir {
+                let mayor = k % SUBDIVISI_TICK_RULER == 0;
+                let nilai = k as f32 * langkah_minor;
+                let y = dokumen_ke_layar(pusat_vp.y, state_vp.pan.y, zoom, setengah_y, nilai);
+                if !y.is_finite() {
+                    break;
+                }
+                let panjang_tick = if mayor { 8.0_f32 } else { 4.0_f32 };
+                painter.line_segment(
+                    [
+                        Pos2::new(ruler_kiri.max.x - panjang_tick, y),
+                        Pos2::new(ruler_kiri.max.x, y),
+                    ],
+                    Stroke::new(1.0_f32, garis_ruler),
+                );
+                if mayor && y >= ruler_kiri.min.y + 14.0 && y <= ruler_kiri.max.y - 14.0 {
+                    let galley = painter.layout_no_wrap(
+                        format_nilai_ruler(nilai),
+                        font_label.clone(),
+                        garis_ruler,
+                    );
+                    // Rotasi -90° berporos di anchor: teks memanjang ke atas dan
+                    // melebar ke kanan, jadi anchor digeser agar label terpusat di tick.
+                    let ukuran = galley.size();
+                    let anchor = Pos2::new(
+                        ruler_kiri.center().x - ukuran.y * 0.5,
+                        y + ukuran.x * 0.5,
+                    );
+                    painter.add(egui::Shape::Text(
+                        egui::epaint::TextShape::new(anchor, galley, garis_ruler)
+                            .with_angle(-std::f32::consts::FRAC_PI_2),
+                    ));
+                }
+            }
         }
     }
 }
@@ -1515,5 +1647,56 @@ mod tests {
         assert!(saring_gizmo_aktif(true, Some(info_contoh())).is_some());
         // Tidak ada node terpilih → tidak ada gizmo meski toggle aktif.
         assert!(saring_gizmo_aktif(true, None).is_none());
+    }
+
+    #[test]
+    fn uji_langkah_ruler_adaptif_tanpa_label_menumpuk() {
+        // Jarak label di layar harus selalu >= batas minimum pada zoom mana pun.
+        for zoom in [0.05_f32, 0.1, 0.18, 0.23, 0.55, 1.0, 2.0, 8.0] {
+            let langkah = hitung_langkah_ruler(zoom, SPASI_MIN_LABEL_RULER);
+            assert!(
+                langkah * zoom >= SPASI_MIN_LABEL_RULER - 0.01,
+                "label ruler menumpuk di zoom {}: langkah {} = {} px",
+                zoom,
+                langkah,
+                langkah * zoom
+            );
+            // Langkah selalu berbentuk 1/2/5 x 10^n.
+            let mantissa = langkah / 10f32.powf(langkah.log10().floor());
+            assert!(
+                (mantissa - 1.0).abs() < 1e-3
+                    || (mantissa - 2.0).abs() < 1e-3
+                    || (mantissa - 5.0).abs() < 1e-3
+                    || (mantissa - 10.0).abs() < 1e-3,
+                "langkah ruler {} bukan kelipatan 1/2/5 x 10^n",
+                langkah
+            );
+        }
+        // Kanvas 4000 px pada zoom 18% (screenshot) → label tiap 500 px dokumen.
+        assert_eq!(hitung_langkah_ruler(0.18, SPASI_MIN_LABEL_RULER), 500.0);
+    }
+
+    #[test]
+    fn uji_ruler_memakai_koordinat_dokumen() {
+        let pusat = 500.0_f32;
+        let pan = 12.0_f32;
+        let zoom = 0.5_f32;
+        let setengah = 2000.0_f32; // kanvas 4000 px
+
+        // Dokumen 0 = pojok kiri-atas kanvas di layar.
+        let x0 = dokumen_ke_layar(pusat, pan, zoom, setengah, 0.0);
+        assert!((x0 - (pusat + pan - setengah * zoom)).abs() < 1e-3);
+
+        // Pergeseran 100 satuan dokumen = 100 * zoom piksel layar.
+        let x100 = dokumen_ke_layar(pusat, pan, zoom, setengah, 100.0);
+        assert!(((x100 - x0) - 100.0 * zoom).abs() < 1e-3);
+
+        // Konversi bolak-balik layar → dokumen konsisten.
+        let kembali = layar_ke_dokumen(pusat, pan, zoom, setengah, x100);
+        assert!((kembali - 100.0).abs() < 1e-3);
+
+        // Pan menggeser seluruh ruler tanpa mengubah skala.
+        let x0_pan = dokumen_ke_layar(pusat, pan + 40.0, zoom, setengah, 0.0);
+        assert!((x0_pan - x0 - 40.0).abs() < 1e-3);
     }
 }

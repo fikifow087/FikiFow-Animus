@@ -88,10 +88,16 @@ Jangan sampai regresi pada poin-poin berikut:
    - Ukuran handle konstan di layar (`PANJANG_SUMBU_GIZMO`, `RADIUS_CINCIN_GIZMO`), sedangkan perhitungan posisi memakai koordinat dunia; drag selalu dihitung dari kondisi awal (`DragGizmo`) agar tidak snap.
    - `transformasi.rotasi_derajat` **wajib** diterapkan di renderer (quad statis + `hitung_posisi_vertex` mesh/grid) dan di `pemilihan::posisi_lokal_ke_dunia`, supaya gambar, wireframe, dan hasil klik selalu sinkron.
 - Gambar gizmo **wajib** disaring lewat `saring_gizmo_aktif(state_ui.tampilkan_gizmo_transform, ...)`; jangan memanggil `gambar_gizmo_transform` dengan info hasil hitung ulang tanpa cek flag (bug: toggle toolbar / `Q` tidak menyembunyikan gizmo). Toggle saat drag juga mereset `StateViewport.drag_gizmo`.
+7. **Ruler, Z-Order Overlay & Warna Status (`src/ui/viewport.rs`, `src/preferensi/tema.rs`)**:
+   - Ruler **wajib adaptif**: `hitung_langkah_ruler(zoom, SPASI_MIN_LABEL_RULER)` memberi langkah `1/2/5 × 10^n` dengan jarak label di layar >= 64 px, tick minor = mayor/5. Jangan kembali ke rentang/langkah hardcoded (bug: label menumpuk `-12001001000...` dan tick berhenti di tengah ruler).
+   - Angka ruler memakai **koordinat dokumen** (0 = pojok kiri-atas kanvas) lewat `dokumen_ke_layar`/`layar_ke_dokumen`; kanvas 4000×4096 → ruler 0..4000 / 0..4096, angka ruler kiri diputar -90° via `egui::epaint::TextShape::with_angle`.
+   - `Area` overlay Viewport (toolbar gizmo, chip Canvas) **jangan** memakai `Order::Foreground`: window Preferences/Console/Import PSD adalah `Order::Middle`, jadi overlay akan menutupinya. Biarkan default `Middle`.
+   - Warna badge status (`MCP :port`, `Unsaved*`, `Saved`) diambil dari method tema `warna_status_mcp()`, `warna_status_belum_disimpan()`, `warna_status_tersimpan()` — jangan hardcode warna terang karena tidak terbaca di tema Light.
 
 ---
 
-## 6. Status Terakhir (Per 2026-12-01)
-- `cargo +stable-x86_64-pc-windows-gnu test`: **56 passed, 0 failed** (termasuk gizmo, pixel picking, meshing, keybind).
+## 6. Status Terakhir (Per 2026-12-03)
+- `cargo +stable-x86_64-pc-windows-gnu test`: **70 passed, 0 failed** (termasuk gizmo, pixel picking, meshing, keybind, ruler adaptif/koordinat dokumen, warna status tema).
 - `cargo +stable-x86_64-pc-windows-gnu build --release`: sukses (`target\release\fikifow_animus.exe`, ~15 MB).
 - Fitur inti v0.1 Prototype (PSD Importer hemat RAM + urutan layer sesuai Photoshop, Viewport bebas lag, Textured Warp Mesh + drag titik kontrol responsif, Hierarchy kontras tinggi + root folder merah, FK/IK Bone, Dopesheet, MCP port 7420) sudah terimplementasi dan terkompilasi.
+- Perbaikan terakhir: ruler adaptif bergaya Affinity (koordinat dokumen, label anti-tumpuk, angka ruler kiri), badge status MCP/Unsaved sadar tema Light, dan overlay toolbar Viewport tidak lagi menutupi window mengambang.

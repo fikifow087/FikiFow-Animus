@@ -79,6 +79,31 @@ impl KonfigurasiTema {
         visuals.selection.bg_fill = aksen;
         ctx.set_visuals_of(tema, visuals);
     }
+
+    /// Warna label status koneksi MCP di toolbar atas. Varian Light dibuat lebih
+    /// gelap agar tetap terbaca di atas panel terang.
+    pub fn warna_status_mcp(&self) -> Color32 {
+        match self.jenis {
+            JenisTema::Dark => Color32::from_rgb(90, 210, 125),
+            JenisTema::Light => Color32::from_rgb(20, 110, 60),
+        }
+    }
+
+    /// Warna badge `Unsaved*` (ada perubahan belum disimpan).
+    pub fn warna_status_belum_disimpan(&self) -> Color32 {
+        match self.jenis {
+            JenisTema::Dark => Color32::from_rgb(240, 190, 70),
+            JenisTema::Light => Color32::from_rgb(150, 90, 0),
+        }
+    }
+
+    /// Warna badge `Saved`.
+    pub fn warna_status_tersimpan(&self) -> Color32 {
+        match self.jenis {
+            JenisTema::Dark => Color32::from_rgb(120, 200, 140),
+            JenisTema::Light => Color32::from_rgb(25, 105, 55),
+        }
+    }
 }
 
 /// Pengaturan umum aplikasi di `<NamaProjectKita>/Preferences/settings.json`.
@@ -287,6 +312,53 @@ fn default_warna_guides() -> [u8; 3] {
 }
 fn default_opasitas_guides() -> f32 {
     0.65
+}
+
+#[cfg(test)]
+mod tests_status_tema {
+    use super::*;
+
+    fn luminansi(c: Color32) -> f32 {
+        c.r() as f32 * 0.299 + c.g() as f32 * 0.587 + c.b() as f32 * 0.114
+    }
+
+    #[test]
+    fn uji_warna_status_terbaca_di_tema_light() {
+        let gelap = KonfigurasiTema::tema_dark_bawaan();
+        let terang = KonfigurasiTema::tema_light_bawaan();
+
+        // Nilai lama tema Dark dipertahankan.
+        assert_eq!(gelap.warna_status_mcp(), Color32::from_rgb(90, 210, 125));
+        assert_eq!(
+            gelap.warna_status_belum_disimpan(),
+            Color32::from_rgb(240, 190, 70)
+        );
+        assert_eq!(
+            gelap.warna_status_tersimpan(),
+            Color32::from_rgb(120, 200, 140)
+        );
+
+        // Tema Light memakai varian gelap agar kontras terhadap panel terang.
+        let pasangan = [
+            (gelap.warna_status_mcp(), terang.warna_status_mcp()),
+            (
+                gelap.warna_status_belum_disimpan(),
+                terang.warna_status_belum_disimpan(),
+            ),
+            (
+                gelap.warna_status_tersimpan(),
+                terang.warna_status_tersimpan(),
+            ),
+        ];
+        for (warna_gelap, warna_terang) in pasangan {
+            assert!(
+                luminansi(warna_terang) < 150.0,
+                "warna status tema Light terlalu terang: {:?}",
+                warna_terang
+            );
+            assert!(luminansi(warna_terang) < luminansi(warna_gelap));
+        }
+    }
 }
 
 #[cfg(test)]

@@ -260,6 +260,12 @@ impl eframe::App for AplikasiAnimus {
             self.judul_terakhir = Some(judul_window);
         }
 
+        // Warna badge status mengikuti tema aktif agar tetap terbaca di tema Light.
+        let tema_status = self.tema_aktif();
+        let warna_mcp = tema_status.warna_status_mcp();
+        let warna_belum_simpan = tema_status.warna_status_belum_disimpan();
+        let warna_tersimpan = tema_status.warna_status_tersimpan();
+
         // Top Toolbar: Menu + Persona Capsule Buttons (Rigging & Animating) bergaya Affinity v3
         egui::TopBottomPanel::top("top_toolbar")
             .exact_height(38.0)
@@ -455,9 +461,9 @@ impl eframe::App for AplikasiAnimus {
                         }
                         // Status badge: apakah proyek punya perubahan yang belum disimpan.
                         let (teks_status, warna_status) = if self.state_ui.belum_disimpan {
-                            ("Unsaved*", Color32::from_rgb(240, 190, 70))
+                            ("Unsaved*", warna_belum_simpan)
                         } else {
-                            ("Saved", Color32::from_rgb(120, 200, 140))
+                            ("Saved", warna_tersimpan)
                         };
                         ui.label(
                             RichText::new(teks_status)
@@ -468,7 +474,7 @@ impl eframe::App for AplikasiAnimus {
                         ui.label(
                             RichText::new(format!("MCP :{}", self.pengaturan.port_mcp))
                                 .small()
-                                .color(Color32::from_rgb(90, 210, 125)),
+                                .color(warna_mcp),
                         );
                     });
                 });
