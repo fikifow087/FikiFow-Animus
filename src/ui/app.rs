@@ -616,7 +616,7 @@ impl eframe::App for AplikasiAnimus {
             .default_width(lebar_panel_samping)
             .width_range(190.0..=360.0)
             .show(ctx, |ui| {
-                gambar_panel_hierarki(ui, &mut proyek, &mut self.state_ui);
+                gambar_panel_hierarki(ui, &mut proyek, &mut self.state_ui, &mut self.riwayat);
             });
 
         // Panel Kanan: Inspector

@@ -528,6 +528,8 @@ fn gambar_inspector_layer(
                             }
                         }
                         state_ui.id_drag_hierarki = None;
+                            state_ui.id_node_sedang_didrag = None;
+                            state_ui.target_drop_hierarki = None;
                     }
                 }
             }

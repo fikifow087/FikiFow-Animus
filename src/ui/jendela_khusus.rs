@@ -85,6 +85,8 @@ pub fn gambar_jendela_khusus(
                                 }
                             }
                             state_ui.id_drag_hierarki = None;
+                            state_ui.id_node_sedang_didrag = None;
+                            state_ui.target_drop_hierarki = None;
                         }
                     }
                 }
@@ -190,6 +192,8 @@ pub fn gambar_jendela_khusus(
                             berubah = true;
                         }
                         state_ui.id_drag_hierarki = None;
+                            state_ui.id_node_sedang_didrag = None;
+                            state_ui.target_drop_hierarki = None;
                     }
                 }
 

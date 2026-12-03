@@ -1,7 +1,8 @@
 use crate::model::{
-    bangun_auto_mesh_dengan_mask, validasi_nama_unik, KategoriRoot, NodeHierarki, ProyekAnimus,
-    TipeNode,
+    bangun_auto_mesh_dengan_mask, validasi_nama_unik, KategoriRoot, NodeHierarki, PosisiDropHierarki,
+    ProyekAnimus, RiwayatAksi, TipeNode,
 };
+
 use crate::ui::StateAntarmuka;
 use egui::{Color32, RichText, Sense, Ui};
 use std::collections::{HashMap, HashSet};
@@ -20,8 +21,8 @@ enum AksiKonteksHierarki {
     BuatBone(String),
     BuatWarpDeformer(String),
     HapusNode(String),
-    GeserNaik(KategoriRoot, usize),
-    GeserTurun(KategoriRoot, usize),
+        PindahNode(String, String, PosisiDropHierarki),
+
 }
 
 /// Menggambar panel Hierarchy di sisi kiri (standar render dari atas ke bawah).
@@ -29,6 +30,7 @@ pub fn gambar_panel_hierarki(
     ui: &mut Ui,
     proyek: &mut ProyekAnimus,
     state_ui: &mut StateAntarmuka,
+    riwayat: &mut RiwayatAksi,
 ) {
     ui.horizontal(|ui| {
         ui.heading("Hierarchy");
@@ -84,6 +86,36 @@ pub fn gambar_panel_hierarki(
     let mut aksi = AksiKonteksHierarki::TidakAda;
     let id_terpakai = proyek.kumpulkan_semua_id();
 
+    // Info drag aktif untuk validasi drop target (kategori sumber + subtree sumber).
+    let drag_sumber_id = state_ui.id_node_sedang_didrag.clone();
+    let (kategori_sumber_drag, subtree_sumber, sumber_adalah_root): (
+        Option<KategoriRoot>,
+        std::collections::HashSet<String>,
+        bool,
+    ) = if let Some(ref id_s) = drag_sumber_id {
+        let kat = if proyek.folder_character.berisi_id(id_s) {
+            Some(KategoriRoot::Character)
+        } else if proyek.folder_bone.berisi_id(id_s) {
+            Some(KategoriRoot::Bone)
+        } else if proyek.folder_warp_deformer.berisi_id(id_s) {
+            Some(KategoriRoot::WarpDeformer)
+        } else {
+            None
+        };
+        let mut sub = std::collections::HashSet::new();
+        if let Some(node_s) = proyek.cari_node(id_s) {
+            node_s.kumpulkan_semua_id(&mut sub);
+        }
+        let adalah_root = proyek.folder_character.id_unik == *id_s
+            || proyek.folder_bone.id_unik == *id_s
+            || proyek.folder_warp_deformer.id_unik == *id_s;
+        (kat, sub, adalah_root)
+    } else {
+        (None, std::collections::HashSet::new(), false)
+    };
+    // Reset target drop tiap frame; akan diisi ulang oleh baris yang di-hover.
+    state_ui.target_drop_hierarki = None;
+
     // Peta layer -> layer sumber Spline Mesh Linker (untuk badge di Hierarchy).
     let mut link_map: HashMap<String, String> = HashMap::new();
     for (id, mesh) in &proyek.peta_mesh {
@@ -103,6 +135,10 @@ pub fn gambar_panel_hierarki(
             &id_terpakai,
             &mut aksi,
             &link_map,
+            drag_sumber_id.as_deref(),
+            kategori_sumber_drag,
+            &subtree_sumber,
+            sumber_adalah_root,
         );
 
         ui.add_space(4.0);
@@ -117,6 +153,10 @@ pub fn gambar_panel_hierarki(
             &id_terpakai,
             &mut aksi,
             &link_map,
+            drag_sumber_id.as_deref(),
+            kategori_sumber_drag,
+            &subtree_sumber,
+            sumber_adalah_root,
         );
 
         ui.add_space(4.0);
@@ -131,12 +171,59 @@ pub fn gambar_panel_hierarki(
             &id_terpakai,
             &mut aksi,
             &link_map,
+            drag_sumber_id.as_deref(),
+            kategori_sumber_drag,
+            &subtree_sumber,
+            sumber_adalah_root,
         );
     });
 
-    // Auto-scroll hanya sekali per seleksi dari Viewport: setelah node terpilih
-    // digambar (dan folder induknya sudah dibuka), flag dikosongkan lagi.
+    // Auto-scroll hanya sekali per seleksi dari Viewport.
     state_ui.id_baru_dipilih_viewport = None;
+
+    // Ghost label mengikuti kursor saat drag hierarki aktif.
+    if let Some(ref id_drag) = state_ui.id_node_sedang_didrag.clone() {
+        if let Some(pos) = ui.ctx().pointer_interact_pos() {
+            let nama_ghost = id_drag.clone();
+            let painter = ui.ctx().layer_painter(egui::LayerId::new(
+                egui::Order::Tooltip,
+                egui::Id::new("hierarki_drag_ghost"),
+            ));
+            let galley = painter.layout_no_wrap(
+                format!("  {}  ", nama_ghost),
+                egui::FontId::proportional(13.0),
+                Color32::WHITE,
+            );
+            let rect = egui::Rect::from_min_size(
+                pos + egui::vec2(14.0, 8.0),
+                galley.size() + egui::vec2(8.0, 4.0),
+            );
+            painter.rect_filled(rect, 4.0, Color32::from_rgba_unmultiplied(40, 80, 140, 220));
+            painter.galley(rect.min + egui::vec2(4.0, 2.0), galley, Color32::WHITE);
+        }
+    }
+
+    // Lepas drag: jika ada target drop hierarki yang valid, lakukan reorder.
+    if ui.input(|i| i.pointer.any_released()) {
+        if let (Some(src), Some((target, posisi))) = (
+            state_ui.id_node_sedang_didrag.clone(),
+            state_ui.target_drop_hierarki.clone(),
+        ) {
+            let mut proyek_clone = proyek.clone();
+            if proyek_clone.pindahkan_node_hierarki(&src, &target, posisi) {
+                riwayat.catat_undo_sebelum_aksi(proyek, "reorder hierarchy");
+                let _ = proyek.pindahkan_node_hierarki(&src, &target, posisi);
+            }
+            state_ui.id_drag_hierarki = None;
+            state_ui.id_node_sedang_didrag = None;
+            state_ui.target_drop_hierarki = None;
+        } else if state_ui.id_node_sedang_didrag.is_some() {
+            // Tidak ada target hierarki valid; biarkan id_drag_hierarki untuk panel lain
+            // (Clipping Mask / Bind) yang mungkin mengonsumsinya.
+            state_ui.id_node_sedang_didrag = None;
+            state_ui.target_drop_hierarki = None;
+        }
+    }
 
     // Eksekusi aksi konteks setelah UI selesai meminjam node
     match aksi {
@@ -201,26 +288,14 @@ pub fn gambar_panel_hierarki(
             proyek.hapus_node_hierarki(&id);
             state_ui.tambah_log("HIERARCHY", format!("Deleted '{}'", id));
         }
-        AksiKonteksHierarki::GeserNaik(kat, idx) => {
-            let daftar = match kat {
-                KategoriRoot::Character => &mut proyek.folder_character.daftar_anak,
-                KategoriRoot::Bone => &mut proyek.folder_bone.daftar_anak,
-                KategoriRoot::WarpDeformer => &mut proyek.folder_warp_deformer.daftar_anak,
-            };
-            if idx > 0 && idx < daftar.len() {
-                daftar.swap(idx, idx - 1);
+                AksiKonteksHierarki::PindahNode(sumber, target, posisi) => {
+            let mut proyek_clone = proyek.clone();
+            if proyek_clone.pindahkan_node_hierarki(&sumber, &target, posisi) {
+                riwayat.catat_undo_sebelum_aksi(proyek, "reorder hierarchy");
+                let _ = proyek.pindahkan_node_hierarki(&sumber, &target, posisi);
             }
         }
-        AksiKonteksHierarki::GeserTurun(kat, idx) => {
-            let daftar = match kat {
-                KategoriRoot::Character => &mut proyek.folder_character.daftar_anak,
-                KategoriRoot::Bone => &mut proyek.folder_bone.daftar_anak,
-                KategoriRoot::WarpDeformer => &mut proyek.folder_warp_deformer.daftar_anak,
-            };
-            if idx + 1 < daftar.len() {
-                daftar.swap(idx, idx + 1);
-            }
-        }
+
     }
 }
 
@@ -233,6 +308,10 @@ fn gambar_root_folder(
     _id_terpakai: &HashSet<String>,
     aksi: &mut AksiKonteksHierarki,
     link_map: &HashMap<String, String>,
+    drag_sumber_id: Option<&str>,
+    kategori_sumber_drag: Option<KategoriRoot>,
+    subtree_sumber: &std::collections::HashSet<String>,
+    sumber_adalah_root: bool,
 ) {
     // Warna merah untuk root folder sistem agar jelas tidak bisa dihapus.
     let label_root = format!("📁 {} ({})", kategori.nama_tampilan(), folder.daftar_anak.len());
@@ -246,8 +325,12 @@ fn gambar_root_folder(
     // bisa dipaksa tertutup setelah import PSD dan bertahan antar frame.
     .open(Some(folder.terbuka_di_ui))
     .show(ui, |ui| {
-        let jumlah = folder.daftar_anak.len();
+            let jumlah = folder.daftar_anak.len();
+        // Precompute sibling ids so Move Up/Down can target adjacent nodes.
+        let ids_saudara: Vec<String> = folder.daftar_anak.iter().map(|n| n.id_unik.clone()).collect();
         for idx in 0..jumlah {
+            let id_sebelum = if idx > 0 { Some(ids_saudara[idx - 1].clone()) } else { None };
+            let id_sesudah = if idx + 1 < jumlah { Some(ids_saudara[idx + 1].clone()) } else { None };
             gambar_item_node(
                 ui,
                 &mut folder.daftar_anak[idx],
@@ -258,15 +341,42 @@ fn gambar_root_folder(
                 state_ui,
                 aksi,
                 link_map,
+                id_sebelum,
+                id_sesudah,
+                drag_sumber_id.as_deref(),
+                kategori_sumber_drag,
+                &subtree_sumber,
+                sumber_adalah_root,
             );
         }
     });
 
-    // `.open(Some(..))` memaksa state tiap frame, jadi sinkronkan klik header ke model.
+
+        // `.open(Some(..))` memaksa state tiap frame, jadi sinkronkan klik header ke model.
     if respon.header_response.clicked() {
         folder.terbuka_di_ui = !folder.terbuka_di_ui;
     }
+
+    // Drop ke dalam root folder (saat drag aktif).
+    if let Some(src_id) = drag_sumber_id {
+        if !sumber_adalah_root && kategori_sumber_drag == Some(kategori) && src_id != folder.id_unik.as_str() {
+            let header_rect = respon.header_response.rect;
+            if let Some(pos) = ui.ctx().pointer_interact_pos() {
+                if header_rect.contains(pos) && !subtree_sumber.contains(&folder.id_unik) {
+                    state_ui.target_drop_hierarki =
+                        Some((folder.id_unik.clone(), PosisiDropHierarki::KeDalamFolder));
+                    let painter = ui.painter();
+                    painter.rect_stroke(
+                        header_rect.shrink(1.0),
+                        4.0,
+                        egui::Stroke::new(2.0, Color32::from_rgb(60, 140, 255)),
+                    );
+                }
+            }
+        }
+    }
 }
+
 
 #[allow(clippy::too_many_arguments)]
 fn gambar_item_node(
@@ -274,11 +384,17 @@ fn gambar_item_node(
     node: &mut NodeHierarki,
     kategori: KategoriRoot,
     indeks: usize,
-    total_saudara: usize,
+    _total_saudara: usize,
     id_terpilih: &mut Option<String>,
     state_ui: &mut StateAntarmuka,
     aksi: &mut AksiKonteksHierarki,
     link_map: &HashMap<String, String>,
+    id_sebelum: Option<String>,
+    id_sesudah: Option<String>,
+    drag_sumber_id: Option<&str>,
+    kategori_sumber_drag: Option<KategoriRoot>,
+    subtree_sumber: &std::collections::HashSet<String>,
+    sumber_adalah_root: bool,
 ) {
     let ikon = match node.tipe {
         TipeNode::Group => "📂",
@@ -321,49 +437,114 @@ fn gambar_item_node(
         }
         let label = format!("{} {}", ikon, node.id_unik);
         let warna_teks = if terpilih {
-            // Terpilih: putih di dark mode, hitam di light mode agar kontras di atas highlight
-            if ui.visuals().dark_mode {
-                Color32::WHITE
-            } else {
-                Color32::BLACK
-            }
+            if ui.visuals().dark_mode { Color32::WHITE } else { Color32::BLACK }
         } else if node.tipe == TipeNode::Group {
-            // Folder biasa: emas gelap supaya mudah dibedakan dari layer.
-            // (3 root folder sistem tetap merah lewat `gambar_root_folder`.)
             WARNA_FOLDER_EMAS
         } else {
-            // Tidak terpilih: gunakan warna teks default theme agar selalu kontras
             ui.visuals().text_color()
         };
+
+        let adalah_root = matches!(node.tipe, TipeNode::FolderRoot(_));
+        let sense = if adalah_root { Sense::click() } else { Sense::click_and_drag() };
         let btn = ui.add(
-            egui::Button::new(
-                RichText::new(label).color(warna_teks),
-            )
-            .selected(terpilih)
-            .frame(terpilih)
-            .sense(Sense::click_and_drag()),
+            egui::Button::new(RichText::new(label).color(warna_teks))
+                .selected(terpilih)
+                .frame(terpilih)
+                .sense(sense),
         );
         if btn.clicked() {
             *id_terpilih = Some(node.id_unik.clone());
         }
-        if btn.drag_started() {
+        if !adalah_root && btn.drag_started() {
             state_ui.id_drag_hierarki = Some(node.id_unik.clone());
+            state_ui.id_node_sedang_didrag = Some(node.id_unik.clone());
         }
         (btn, respon_mata)
     });
 
-    let (btn_respon, respon_mata) = respon.inner;
+        let (btn_respon, respon_mata) = respon.inner;
+    let baris_rect = respon.response.rect;
     let awal_baris = respon.response.rect.left();
-    // Jarak horizontal dari awal baris ke kolom ikon/label node. Dipakai agar
-    // baris turunan (Spline Pin & indikator link) diindentasi tepat ke kolom
-    // ikon induk, sehingga mata show/hide & ikon 🔗 sejajar dengan logo picture
-    // layer induknya.
     let offset_ikon = (btn_respon.rect.left() - awal_baris).max(0.0);
-    // Jarak dari awal baris ke tombol mata (👁). Dipakai untuk node yang punya
-    // panah buka/tutup (folder Group): baris turunannya diindentasi tepat ke
-    // kolom mata induk, jadi mata layer anak sejajar dengan mata folder induk
-    // (bukan meleset selebar tombol panah).
     let offset_mata = (respon_mata.rect.left() - awal_baris).max(0.0);
+
+    // --- Drag-and-Drop reorder: deteksi hover target & indikator visual ---
+    if let Some(src_id) = drag_sumber_id {
+        if src_id != node.id_unik.as_str() && !sumber_adalah_root {
+            let node_adalah_root = matches!(node.tipe, TipeNode::FolderRoot(_));
+            let target_dalam_subtree_sumber = subtree_sumber.contains(&node.id_unik);
+            let kategori_ok = kategori_sumber_drag == Some(kategori);
+
+            if !target_dalam_subtree_sumber && kategori_ok {
+                if let Some(pointer_pos) = ui.ctx().pointer_interact_pos() {
+                    if baris_rect.contains(pointer_pos) {
+                        let tinggi = baris_rect.height().max(1.0);
+                        let rel = ((pointer_pos.y - baris_rect.top()) / tinggi).clamp(0.0, 1.0);
+                        let adalah_folder =
+                            matches!(node.tipe, TipeNode::Group | TipeNode::FolderRoot(_));
+
+                        let mode = if rel < 0.25 && !node_adalah_root {
+                            Some(PosisiDropHierarki::SebelumTarget)
+                        } else if rel > 0.75 {
+                            if node_adalah_root {
+                                // Arahkan ke dalam root tersebut (bukan reorder root).
+                                Some(PosisiDropHierarki::KeDalamFolder)
+                            } else {
+                                Some(PosisiDropHierarki::SesudahTarget)
+                            }
+                        } else if adalah_folder {
+                            Some(PosisiDropHierarki::KeDalamFolder)
+                        } else if node_adalah_root {
+                            // Root: area tengah tidak bisa reorder, arahkan ke dalam.
+                            Some(PosisiDropHierarki::KeDalamFolder)
+                        } else {
+                            // Tengah raster layer: fallback ke sebelum/sesudah terdekat.
+                            if rel < 0.5 {
+                                Some(PosisiDropHierarki::SebelumTarget)
+                            } else {
+                                Some(PosisiDropHierarki::SesudahTarget)
+                            }
+                        };
+
+                        if let Some(m) = mode {
+                            state_ui.target_drop_hierarki = Some((node.id_unik.clone(), m));
+                            let painter = ui.painter();
+                            let warna = Color32::from_rgb(60, 140, 255);
+                            match m {
+                                PosisiDropHierarki::SebelumTarget => {
+                                    let y = baris_rect.top();
+                                    painter.line_segment(
+                                        [
+                                            egui::pos2(baris_rect.left(), y),
+                                            egui::pos2(baris_rect.right(), y),
+                                        ],
+                                        egui::Stroke::new(2.0, warna),
+                                    );
+                                }
+                                PosisiDropHierarki::SesudahTarget => {
+                                    let y = baris_rect.bottom();
+                                    painter.line_segment(
+                                        [
+                                            egui::pos2(baris_rect.left(), y),
+                                            egui::pos2(baris_rect.right(), y),
+                                        ],
+                                        egui::Stroke::new(2.0, warna),
+                                    );
+                                }
+                                PosisiDropHierarki::KeDalamFolder => {
+                                    painter.rect_stroke(
+                                        baris_rect.shrink(1.0),
+                                        4.0,
+                                        egui::Stroke::new(2.0, warna),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     // Seleksi dari Viewport: gulir panel agar node ini terlihat.
     if state_ui.id_baru_dipilih_viewport.as_deref() == Some(node.id_unik.as_str()) {
@@ -395,13 +576,25 @@ fn gambar_item_node(
             ui.close_menu();
         }
         ui.separator();
-        if indeks > 0 && ui.button("Move Up").clicked() {
-            *aksi = AksiKonteksHierarki::GeserNaik(kategori, indeks);
-            ui.close_menu();
+                if let Some(id_target) = id_sebelum.clone() {
+            if ui.button("Move Up").clicked() {
+                *aksi = AksiKonteksHierarki::PindahNode(
+                    node.id_unik.clone(),
+                    id_target,
+                    PosisiDropHierarki::SebelumTarget,
+                );
+                ui.close_menu();
+            }
         }
-        if indeks + 1 < total_saudara && ui.button("Move Down").clicked() {
-            *aksi = AksiKonteksHierarki::GeserTurun(kategori, indeks);
-            ui.close_menu();
+        if let Some(id_target) = id_sesudah.clone() {
+            if ui.button("Move Down").clicked() {
+                *aksi = AksiKonteksHierarki::PindahNode(
+                    node.id_unik.clone(),
+                    id_target,
+                    PosisiDropHierarki::SesudahTarget,
+                );
+                ui.close_menu();
+            }
         }
         ui.separator();
         if ui.button("Delete").clicked() {
@@ -436,6 +629,8 @@ fn gambar_item_node(
             if tampilkan_anak {
                 let jumlah_anak = node.daftar_anak.len();
                 for i in 0..jumlah_anak {
+                    let id_sebelum_anak = if i > 0 { Some(node.daftar_anak[i - 1].id_unik.clone()) } else { None };
+                    let id_sesudah_anak = if i + 1 < jumlah_anak { Some(node.daftar_anak[i + 1].id_unik.clone()) } else { None };
                     gambar_item_node(
                         ui,
                         &mut node.daftar_anak[i],
@@ -446,6 +641,12 @@ fn gambar_item_node(
                         state_ui,
                         aksi,
                         link_map,
+                        id_sebelum_anak,
+                        id_sesudah_anak,
+                        drag_sumber_id,
+                        kategori_sumber_drag,
+                        subtree_sumber,
+                        sumber_adalah_root,
                     );
                 }
             }
@@ -493,7 +694,7 @@ mod tests {
         let ctx = egui::Context::default();
         let _ = ctx.run(egui::RawInput::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                gambar_panel_hierarki(ui, &mut proyek, &mut state_ui);
+                gambar_panel_hierarki(ui, &mut proyek, &mut state_ui, &mut crate::model::RiwayatAksi::default());
             });
         });
 

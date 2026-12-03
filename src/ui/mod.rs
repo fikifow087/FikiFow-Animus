@@ -49,6 +49,10 @@ pub struct StateAntarmuka {
     pub input_perintah_konsol: String,
     pub daftar_log: Vec<EntriLogKonsol>,
     pub id_drag_hierarki: Option<String>,
+    /// Alias eksplisit untuk drag-and-drop reorder Hierarchy (spec: id_node_sedang_didrag).
+    pub id_node_sedang_didrag: Option<String>,
+    /// Target drop Hierarchy yang sedang di-hover: (id_target, posisi_drop).
+    pub target_drop_hierarki: Option<(String, crate::model::PosisiDropHierarki)>,
     pub nama_folder_baru: String,
     pub tampilkan_popup_folder_baru: bool,
     pub sedang_impor_psd: bool,
@@ -101,6 +105,8 @@ impl Default for StateAntarmuka {
                 pesan: "FIKIFOW Animus v0.1 Prototype initialized.".to_string(),
             }],
             id_drag_hierarki: None,
+            id_node_sedang_didrag: None,
+            target_drop_hierarki: None,
             nama_folder_baru: String::new(),
             tampilkan_popup_folder_baru: false,
             sedang_impor_psd: false,

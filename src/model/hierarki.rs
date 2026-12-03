@@ -385,6 +385,30 @@ impl NodeHierarki {
         }
         None
     }
+
+    /// Mengembalikan `true` bila subtree node ini berisi `id_target` (termasuk diri sendiri).
+    pub fn berisi_id(&self, id_target: &str) -> bool {
+        self.cari_node(id_target).is_some()
+    }
+
+    /// Mengembalikan kategori root (`FolderRoot`) bila node ini sendiri adalah root.
+    pub fn kategori_root_node(&self) -> Option<KategoriRoot> {
+        match self.tipe {
+            TipeNode::FolderRoot(kategori) => Some(kategori),
+            _ => None,
+        }
+    }
+}
+
+/// Posisi drop saat memindahkan node di Hierarchy (drag-and-drop / Move Up-Down).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PosisiDropHierarki {
+    /// Sisipkan node sumber tepat sebelum node target (di level saudara yang sama).
+    SebelumTarget,
+    /// Sisipkan node sumber tepat sesudah node target (di level saudara yang sama).
+    SesudahTarget,
+    /// Masukkan node sumber ke dalam folder/group target sebagai anak.
+    KeDalamFolder,
 }
 
 /// Jenis objek untuk aturan Auto-Prefix ID.
@@ -427,6 +451,174 @@ pub fn buat_id_otomatis(
 /// Memvalidasi apakah sebuah nama layer unik terhadap himpunan ID yang sudah ada.
 pub fn validasi_nama_unik(kandidat: &str, id_terpakai: &HashSet<String>) -> bool {
     !kandidat.trim().is_empty() && !id_terpakai.contains(kandidat)
+}
+
+impl NodeHierarki {
+    /// Mencari kategori root yang menaungi `id_node` di dalam daftar root.
+    fn cari_kategori_di_daftar(daftar_root: &[NodeHierarki], id_node: &str) -> Option<KategoriRoot> {
+        for root in daftar_root {
+            if root.berisi_id(id_node) {
+                return root.kategori_root_node();
+            }
+        }
+        None
+    }
+
+    /// Mengambil (lepas) node dengan `id_sumber` dari subtree ini.
+    fn ambil_node(&mut self, id_sumber: &str) -> Option<NodeHierarki> {
+        if let Some(pos) = self.daftar_anak.iter().position(|n| n.id_unik == id_sumber) {
+            return Some(self.daftar_anak.remove(pos));
+        }
+        for anak in &mut self.daftar_anak {
+            if let Some(ditemukan) = anak.ambil_node(id_sumber) {
+                return Some(ditemukan);
+            }
+        }
+        None
+    }
+
+    /// Menyisipkan `node_sisip` relatif terhadap `id_target` di dalam subtree ini.
+    fn sisipkan_relatif(
+        &mut self,
+        id_target: &str,
+        node_sisip: NodeHierarki,
+        posisi: PosisiDropHierarki,
+    ) -> Result<(), NodeHierarki> {
+        if self.id_unik == id_target {
+            match posisi {
+                PosisiDropHierarki::KeDalamFolder => {
+                    self.terbuka_di_ui = true;
+                    self.daftar_anak.push(node_sisip);
+                    return Ok(());
+                }
+                PosisiDropHierarki::SebelumTarget | PosisiDropHierarki::SesudahTarget => {
+                    self.terbuka_di_ui = true;
+                    let idx = if posisi == PosisiDropHierarki::SebelumTarget {
+                        0
+                    } else {
+                        self.daftar_anak.len()
+                    };
+                    self.daftar_anak.insert(idx, node_sisip);
+                    return Ok(());
+                }
+            }
+        }
+
+        if let Some(pos_target) = self.daftar_anak.iter().position(|n| n.id_unik == id_target) {
+            match posisi {
+                PosisiDropHierarki::KeDalamFolder => {
+                    let target = &mut self.daftar_anak[pos_target];
+                    target.terbuka_di_ui = true;
+                    target.daftar_anak.push(node_sisip);
+                    return Ok(());
+                }
+                PosisiDropHierarki::SebelumTarget => {
+                    self.daftar_anak.insert(pos_target, node_sisip);
+                    return Ok(());
+                }
+                PosisiDropHierarki::SesudahTarget => {
+                    self.daftar_anak.insert(pos_target + 1, node_sisip);
+                    return Ok(());
+                }
+            }
+        }
+
+        let mut node = node_sisip;
+        for anak in &mut self.daftar_anak {
+            match anak.sisipkan_relatif(id_target, node, posisi) {
+                Ok(()) => return Ok(()),
+                Err(kembali) => node = kembali,
+            }
+        }
+        Err(node)
+    }
+
+    /// Memindahkan node `id_sumber` relatif terhadap `id_target` di dalam daftar root.
+    pub fn pindahkan_node(
+        daftar_root: &mut [NodeHierarki],
+        id_sumber: &str,
+        id_target: &str,
+        posisi: PosisiDropHierarki,
+    ) -> bool {
+        if id_sumber == id_target {
+            return false;
+        }
+
+        let kategori_sumber = Self::cari_kategori_di_daftar(daftar_root, id_sumber);
+        let kategori_target = Self::cari_kategori_di_daftar(daftar_root, id_target);
+        let (Some(kat_s), Some(kat_t)) = (kategori_sumber, kategori_target) else {
+            return false;
+        };
+        if kat_s != kat_t {
+            return false;
+        }
+
+        let sumber_adalah_root = daftar_root.iter().any(|r| r.id_unik == id_sumber);
+        if sumber_adalah_root {
+            return false;
+        }
+        if let Some(node_sumber) = daftar_root.iter().find_map(|r| r.cari_node(id_sumber)) {
+            if matches!(node_sumber.tipe, TipeNode::FolderRoot(_)) {
+                return false;
+            }
+            if node_sumber.berisi_id(id_target) {
+                return false;
+            }
+        } else {
+            return false;
+        }
+
+        let mut posisi_akhir = posisi;
+        if posisi_akhir == PosisiDropHierarki::KeDalamFolder {
+            if let Some(node_target) = daftar_root.iter().find_map(|r| r.cari_node(id_target)) {
+                let bisa_folder = matches!(node_target.tipe, TipeNode::Group | TipeNode::FolderRoot(_));
+                if !bisa_folder {
+                    posisi_akhir = PosisiDropHierarki::SesudahTarget;
+                }
+            } else {
+                return false;
+            }
+        }
+
+        let mut node_sumber: Option<NodeHierarki> = None;
+        for root in daftar_root.iter_mut() {
+            if let Some(n) = root.ambil_node(id_sumber) {
+                node_sumber = Some(n);
+                break;
+            }
+        }
+        let Some(node_sumber) = node_sumber else {
+            return false;
+        };
+
+        let mut node = Some(node_sumber);
+        let mut tersisip = false;
+        for root in daftar_root.iter_mut() {
+            if let Some(n) = node.take() {
+                match root.sisipkan_relatif(id_target, n, posisi_akhir) {
+                    Ok(()) => {
+                        tersisip = true;
+                        break;
+                    }
+                    Err(kembali) => {
+                        node = Some(kembali);
+                    }
+                }
+            }
+        }
+        if !tersisip {
+            if let Some(n) = node.take() {
+                for root in daftar_root.iter_mut() {
+                    if root.kategori_root_node() == Some(kat_s) {
+                        root.daftar_anak.push(n);
+                        break;
+                    }
+                }
+            }
+            return false;
+        }
+        true
+    }
 }
 
 #[cfg(test)]
@@ -509,5 +701,120 @@ mod tests {
 
         root.atur_terbuka_rekursif(true);
         assert!(root.daftar_anak[0].daftar_anak[0].terbuka_di_ui);
+    }
+
+    // ======= Unit test Drag-and-Drop Reorder Hierarchy =======
+
+    fn buat_proyek_hierarki_uji() -> Vec<super::NodeHierarki> {
+        let mut char_root = NodeHierarki::buat_folder_root(KategoriRoot::Character);
+        char_root.terbuka_di_ui = true;
+        char_root.daftar_anak.push(NodeHierarki::buat_node_baru("Layer A".to_string(), TipeNode::RasterLayer));
+        char_root.daftar_anak.push(NodeHierarki::buat_node_baru("Layer B".to_string(), TipeNode::RasterLayer));
+        let mut grup = NodeHierarki::buat_node_baru("Group 1".to_string(), TipeNode::Group);
+        grup.daftar_anak.push(NodeHierarki::buat_node_baru("Child 1".to_string(), TipeNode::RasterLayer));
+        char_root.daftar_anak.push(grup);
+
+        let mut bone_root = NodeHierarki::buat_folder_root(KategoriRoot::Bone);
+        bone_root.terbuka_di_ui = true;
+        bone_root.daftar_anak.push(NodeHierarki::buat_node_baru("B - Arm".to_string(), TipeNode::Bone));
+
+        let warp_root = NodeHierarki::buat_folder_root(KategoriRoot::WarpDeformer);
+
+        vec![char_root, bone_root, warp_root]
+    }
+
+    fn id_anak(root: &NodeHierarki) -> Vec<String> {
+        root.daftar_anak.iter().map(|n| n.id_unik.clone()).collect()
+    }
+
+    #[test]
+    fn uji_pindah_node_move_up() {
+        let mut roots = buat_proyek_hierarki_uji();
+        // Move "Layer B" sebelum "Layer A" (Move Up).
+        let ok = NodeHierarki::pindahkan_node(
+            &mut roots,
+            "Layer B",
+            "Layer A",
+            super::PosisiDropHierarki::SebelumTarget,
+        );
+        assert!(ok);
+        assert_eq!(id_anak(&roots[0]), vec!["Layer B", "Layer A", "Group 1"]);
+    }
+
+    #[test]
+    fn uji_pindah_node_move_down() {
+        let mut roots = buat_proyek_hierarki_uji();
+        // Move "Layer A" sesudah "Layer B" (Move Down).
+        let ok = NodeHierarki::pindahkan_node(
+            &mut roots,
+            "Layer A",
+            "Layer B",
+            super::PosisiDropHierarki::SesudahTarget,
+        );
+        assert!(ok);
+        assert_eq!(id_anak(&roots[0]), vec!["Layer B", "Layer A", "Group 1"]);
+    }
+
+    #[test]
+    fn uji_pindah_node_masuk_ke_dalam_group() {
+        let mut roots = buat_proyek_hierarki_uji();
+        let ok = NodeHierarki::pindahkan_node(
+            &mut roots,
+            "Layer A",
+            "Group 1",
+            super::PosisiDropHierarki::KeDalamFolder,
+        );
+        assert!(ok);
+        // Layer A hilang dari root Character.
+        assert_eq!(id_anak(&roots[0]), vec!["Layer B", "Group 1"]);
+        // Layer A masuk ke dalam Group 1 dan Group 1 terbuka.
+        let grup = roots[0].cari_node("Group 1").unwrap();
+        assert!(grup.terbuka_di_ui, "Folder target harus terbuka otomatis");
+        assert_eq!(id_anak(grup), vec!["Child 1", "Layer A"]);
+    }
+
+    #[test]
+    fn uji_pindah_node_tolak_folder_root() {
+        let mut roots = buat_proyek_hierarki_uji();
+        // Coba drag FolderRoot Character ke dalam Group 1 -> harus ditolak.
+        let ok = NodeHierarki::pindahkan_node(
+            &mut roots,
+            "Character",
+            "Group 1",
+            super::PosisiDropHierarki::KeDalamFolder,
+        );
+        assert!(!ok, "FolderRoot tidak boleh dipindahkan");
+        assert_eq!(roots[0].id_unik, "Character");
+        assert_eq!(id_anak(&roots[0]), vec!["Layer A", "Layer B", "Group 1"]);
+    }
+
+    #[test]
+    fn uji_pindah_node_tolak_lintas_root_character_ke_bone() {
+        let mut roots = buat_proyek_hierarki_uji();
+        let ok = NodeHierarki::pindahkan_node(
+            &mut roots,
+            "Layer A",
+            "B - Arm",
+            super::PosisiDropHierarki::SebelumTarget,
+        );
+        assert!(!ok, "Node tidak boleh pindah lintas KategoriRoot");
+        // Pastikan Layer A masih di Character.
+        assert_eq!(id_anak(&roots[0]), vec!["Layer A", "Layer B", "Group 1"]);
+        assert_eq!(id_anak(&roots[1]), vec!["B - Arm"]);
+    }
+
+    #[test]
+    fn uji_pindah_node_tolak_drop_folder_ke_anaknya_sendiri() {
+        let mut roots = buat_proyek_hierarki_uji();
+        // Coba drop Group 1 ke dalam Child 1 (anaknya sendiri) -> siklus, harus ditolak.
+        let ok = NodeHierarki::pindahkan_node(
+            &mut roots,
+            "Group 1",
+            "Child 1",
+            super::PosisiDropHierarki::KeDalamFolder,
+        );
+        assert!(!ok, "Folder tidak boleh di-drop ke anak/subtree-nya sendiri");
+        let grup = roots[0].cari_node("Group 1").unwrap();
+        assert_eq!(id_anak(grup), vec!["Child 1"]);
     }
 }

@@ -277,6 +277,31 @@ impl ProyekAnimus {
         id_wd
     }
 
+    /// Memindahkan node `id_sumber` relatif terhadap `id_target` di Hierarchy.
+    ///
+    /// Menggabungkan ketiga root folder (Character / Bone / Warp Deformer) menjadi satu
+    /// daftar root lalu memanggil `NodeHierarki::pindahkan_node`. Mengembalikan `true`
+    /// bila tree berubah.
+    pub fn pindahkan_node_hierarki(
+        &mut self,
+        id_sumber: &str,
+        id_target: &str,
+        posisi: crate::model::PosisiDropHierarki,
+    ) -> bool {
+        let mut daftar_root = [
+            self.folder_character.clone(),
+            self.folder_bone.clone(),
+            self.folder_warp_deformer.clone(),
+        ];
+        let berubah = NodeHierarki::pindahkan_node(&mut daftar_root, id_sumber, id_target, posisi);
+        if berubah {
+            self.folder_character = daftar_root[0].clone();
+            self.folder_bone = daftar_root[1].clone();
+            self.folder_warp_deformer = daftar_root[2].clone();
+        }
+        berubah
+    }
+
     /// Menambahkan Spline Deformer Pin sebagai child dari layer Mesh target (`Spline Deformer Pin 1..N`).
     pub fn tambah_spline_pin_pada_layer(
         &mut self,
