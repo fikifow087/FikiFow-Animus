@@ -57,6 +57,9 @@ pub fn gambar_panel_inspector(
             TipeNode::WarpDeformer => {
                 gambar_inspector_warp_deformer(ui, proyek, state_ui, &id_terpilih);
             }
+            TipeNode::SplineDeformerPin => {
+                gambar_inspector_spline_pin(ui, proyek, &id_terpilih);
+            }
             _ => {
                 ui.label("No additional inspector properties for this node.");
             }
@@ -434,22 +437,41 @@ fn gambar_inspector_layer(
             }
         });
 
+    // Kontrol kurva Spline Deformer milik layer ini (Deform Path Width & Hardness)
+    gambar_kontrol_kurva_spline(ui, proyek, id_layer);
+
     // Alat Weight Paint & Spline Mesh Deformer
     if proyek.peta_mesh.contains_key(id_layer) {
         egui::CollapsingHeader::new("Deformation Tools")
             .default_open(true)
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.selectable_value(&mut state_ui.alat_aktif, AlatViewport::Select, "Select");
+                    let teks_select =
+                        teks_tombol_alat(ui, "Select", state_ui.alat_aktif == AlatViewport::Select);
+                    ui.selectable_value(
+                        &mut state_ui.alat_aktif,
+                        AlatViewport::Select,
+                        teks_select,
+                    );
+                    let teks_weight = teks_tombol_alat(
+                        ui,
+                        "Weight Paint",
+                        state_ui.alat_aktif == AlatViewport::WeightPaint,
+                    );
                     ui.selectable_value(
                         &mut state_ui.alat_aktif,
                         AlatViewport::WeightPaint,
-                        "Weight Paint",
+                        teks_weight,
+                    );
+                    let teks_spline = teks_tombol_alat(
+                        ui,
+                        "Spline Pin",
+                        state_ui.alat_aktif == AlatViewport::SplinePin,
                     );
                     ui.selectable_value(
                         &mut state_ui.alat_aktif,
                         AlatViewport::SplinePin,
-                        "Spline Pin",
+                        teks_spline,
                     );
                 });
                 if state_ui.alat_aktif == AlatViewport::WeightPaint {
@@ -655,6 +677,78 @@ fn gambar_inspector_warp_deformer(
             }
         });
     }
+}
+
+/// Warna teks tombol alat: putih bersih saat aktif (latar biru solid) agar kontras.
+fn teks_tombol_alat(ui: &Ui, label: &str, aktif: bool) -> RichText {
+    if aktif {
+        RichText::new(label).color(Color32::WHITE)
+    } else {
+        RichText::new(label).color(ui.visuals().text_color())
+    }
+}
+
+/// Kontrol `Deform Path Width` & `Deform Path Hardness` milik Spline Deformer layer ini.
+fn gambar_kontrol_kurva_spline(ui: &mut Ui, proyek: &mut ProyekAnimus, id_layer_mesh: &str) {
+    let Some(spline) = proyek
+        .daftar_spline_deformer
+        .iter_mut()
+        .find(|s| s.id_layer_mesh == id_layer_mesh)
+    else {
+        return;
+    };
+
+    egui::CollapsingHeader::new("Spline Curve")
+        .default_open(true)
+        .show(ui, |ui| {
+            ui.add(egui::Slider::new(&mut spline.lebar_pengaruh, 10.0..=2000.0).text("Deform Path Width"))
+                .on_hover_text(
+                    "Total width of the curve influence area (Live2D Deform Path Width)",
+                );
+            let mut persen = spline.kekerasan * 100.0;
+            if ui
+                .add(
+                    egui::Slider::new(&mut persen, 0.0..=100.0)
+                        .suffix("%")
+                        .text("Deform Path Hardness"),
+                )
+                .on_hover_text(
+                    "Inner area that moves fully before the weight falls off (Live2D Deform Path Hardness)",
+                )
+                .changed()
+            {
+                spline.kekerasan = (persen / 100.0).clamp(0.0, 1.0);
+            }
+        });
+}
+
+fn gambar_inspector_spline_pin(ui: &mut Ui, proyek: &mut ProyekAnimus, id_pin: &str) {
+    let Some(id_layer) = proyek
+        .daftar_spline_deformer
+        .iter()
+        .find(|s| s.daftar_pin.iter().any(|p| p.id_unik == id_pin))
+        .map(|s| s.id_layer_mesh.clone())
+    else {
+        ui.label("This spline pin is no longer attached to a Spline Deformer.");
+        return;
+    };
+
+    ui.label(format!("Spline of layer: {}", id_layer));
+    if let Some(pin) = proyek
+        .daftar_spline_deformer
+        .iter_mut()
+        .find(|s| s.id_layer_mesh == id_layer)
+        .and_then(|s| s.daftar_pin.iter_mut().find(|p| p.id_unik == id_pin))
+    {
+        ui.horizontal(|ui| {
+            ui.label("Rest X:");
+            ui.add(egui::DragValue::new(&mut pin.posisi_awal[0]).speed(0.5));
+            ui.label("Y:");
+            ui.add(egui::DragValue::new(&mut pin.posisi_awal[1]).speed(0.5));
+        });
+    }
+
+    gambar_kontrol_kurva_spline(ui, proyek, &id_layer);
 }
 
 fn kumpulkan_id_raster(node: &crate::model::NodeHierarki, hasil: &mut Vec<String>) {

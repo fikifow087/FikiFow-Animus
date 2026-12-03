@@ -169,8 +169,11 @@ impl ProyekAnimus {
 
         for spline in &self.daftar_spline_deformer {
             spline.id_layer_mesh.hash(&mut hasher);
+            hash_f32(&mut hasher, spline.lebar_pengaruh);
+            hash_f32(&mut hasher, spline.kekerasan);
             for pin in &spline.daftar_pin {
                 pin.id_unik.hash(&mut hasher);
+                hash_titik(&mut hasher, &pin.posisi_awal);
                 hash_titik(&mut hasher, &pin.posisi_saat_ini);
             }
         }

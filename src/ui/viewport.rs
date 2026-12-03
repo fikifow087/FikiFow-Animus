@@ -14,6 +14,21 @@ use egui::{Color32, Pos2, Rect, Sense, Stroke, Vec2};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
+/// Snapshot awal sebuah drag `Ctrl + Left` pada pin spline.
+///
+/// `posisi_awal` & `posisi_saat_ini` sama-sama digeser sejauh delta kursor, sehingga
+/// kurva awal ($C_0$) dan kurva saat ini ($C_1$) tetap identik dan mesh tidak
+/// ikut terdeformasi saat pin dipindah.
+#[derive(Clone)]
+pub struct DragReposisiPin {
+    pub id_layer_mesh: String,
+    pub indeks: usize,
+    pub posisi_awal: [f32; 2],
+    pub posisi_saat_ini: [f32; 2],
+    /// Titik dunia kursor saat drag dimulai (acuan perhitungan delta).
+    pub titik_tekan: [f32; 2],
+}
+
 /// State kamera Viewport (pan & zoom).
 #[derive(Clone)]
 pub struct StateViewport {
@@ -28,6 +43,10 @@ pub struct StateViewport {
     pub titik_warp_sedang_diseret: Option<(String, usize)>,
     pub pin_spline_sedang_diseret: Option<(String, usize)>,
     pub bone_sedang_diseret: Option<String>,
+    /// Drag `Ctrl + Left` pada pin spline (reposisi tanpa deformasi).
+    pub drag_reposisi_pin: Option<DragReposisiPin>,
+    /// True pada frame pelepasan drag reposisi, agar klik itu tidak ikut menambah pin baru.
+    pub pin_reposisi_baru_selesai: bool,
     /// Drag Universal Transform Gizmo yang sedang berjalan (`None` = tidak ada).
     pub drag_gizmo: Option<DragGizmo>,
     /// Dirty flag: false saat ada layer yang belum ter-upload ke GPU.
@@ -67,6 +86,8 @@ impl Default for StateViewport {
             titik_warp_sedang_diseret: None,
             pin_spline_sedang_diseret: None,
             bone_sedang_diseret: None,
+            drag_reposisi_pin: None,
+            pin_reposisi_baru_selesai: false,
             drag_gizmo: None,
             semua_tekstur_siap: false,
             penyaring_terpasang: None,
@@ -97,6 +118,26 @@ impl StateViewport {
             (layar.y - pusat_viewport.y - self.pan.y) / self.zoom.max(0.01),
         ]
     }
+}
+
+/// Mencari pin spline terdekat dari posisi kursor layar (dalam radius `radius` px).
+fn pin_spline_di_titik(
+    proyek: &ProyekAnimus,
+    state_vp: &StateViewport,
+    pusat_vp: Pos2,
+    pos_ptr: Pos2,
+    radius: f32,
+) -> Option<(String, usize)> {
+    let mut terbaik: Option<(String, usize, f32)> = None;
+    for spline in &proyek.daftar_spline_deformer {
+        for (i, pin) in spline.daftar_pin.iter().enumerate() {
+            let jarak = pos_ptr.distance(state_vp.dunia_ke_layar(pusat_vp, pin.posisi_saat_ini));
+            if jarak <= radius && terbaik.as_ref().map_or(true, |t| jarak < t.2) {
+                terbaik = Some((spline.id_layer_mesh.clone(), i, jarak));
+            }
+        }
+    }
+    terbaik.map(|(id, i, _)| (id, i))
 }
 
 /// Palet warna turunan tema untuk elemen Viewport yang digambar manual
@@ -246,6 +287,8 @@ pub fn gambar_viewport(
             i.pointer.latest_pos(),
         )
     });
+    // Ctrl (Windows/Linux) atau Command (macOS) untuk reposisi pin tanpa deformasi.
+    let ctrl_aktif = ctx.input(|i| i.modifiers.ctrl || i.modifiers.command);
     let info_gizmo = if state_ui.tampilkan_gizmo_transform {
         info_gizmo_terpilih(proyek, state_vp, pusat_vp)
     } else {
@@ -283,6 +326,41 @@ pub fn gambar_viewport(
             let titik_dunia = state_vp.layar_ke_dunia(pusat_vp, pos_ptr);
             if let Some(node) = proyek.folder_character.cari_node_mut(&drag.id_node) {
                 terapkan_drag_gizmo(&mut node.transformasi, &drag, titik_dunia);
+            }
+        }
+    }
+
+    // Ctrl + Left Drag pada pin spline (mode `Spline Pin`): pindahkan pin tanpa
+    // mendeformasi mesh. `posisi_awal` & `posisi_saat_ini` digeser bersama-sama,
+    // jadi kurva awal & kurva saat ini tetap identik.
+    if !primary_down {
+        state_vp.pin_reposisi_baru_selesai = state_vp.drag_reposisi_pin.take().is_some();
+    } else if primary_pressed
+        && ctrl_aktif
+        && state_ui.alat_aktif == AlatViewport::SplinePin
+        && respon_vp.hovered()
+        && state_vp.drag_gizmo.is_none()
+    {
+        if let Some(pos_ptr) = pointer_pos {
+            if let Some((id_layer, indeks)) =
+                pin_spline_di_titik(&proyek, state_vp, pusat_vp, pos_ptr, 18.0)
+            {
+                let pin = proyek
+                    .daftar_spline_deformer
+                    .iter()
+                    .find(|s| s.id_layer_mesh == id_layer)
+                    .and_then(|s| s.daftar_pin.get(indeks))
+                    .cloned();
+                if let Some(pin) = pin {
+                    state_vp.pin_spline_sedang_diseret = None;
+                    state_vp.drag_reposisi_pin = Some(DragReposisiPin {
+                        id_layer_mesh: id_layer,
+                        indeks,
+                        posisi_awal: pin.posisi_awal,
+                        posisi_saat_ini: pin.posisi_saat_ini,
+                        titik_tekan: state_vp.layar_ke_dunia(pusat_vp, pos_ptr),
+                    });
+                }
             }
         }
     }
@@ -391,9 +469,13 @@ pub fn gambar_viewport(
             .find(|w| w.daftar_layer_terikat.contains(&node.id_unik));
         let mesh_opt = proyek.peta_mesh.get(&node.id_unik);
 
+        // Kurva awal/saat ini disiapkan sekali per layer, bukan per vertex.
+        let spline_siap = spline_opt.and_then(|s| s.siapkan_deformasi());
         let hitung_posisi_vertex = |v_pos: [f32; 2]| -> Pos2 {
             let mut p = posisi_lokal_ke_dunia(node, v_pos);
-            if let Some(sp) = spline_opt {
+            if let Some(siap) = spline_siap.as_ref() {
+                p = siap.deformasi(p);
+            } else if let Some(sp) = spline_opt {
                 p = sp.deformasi_titik_spline(p);
             }
             if let Some(wd) = warp_opt {
@@ -668,9 +750,13 @@ pub fn gambar_viewport(
             .find(|w| w.daftar_layer_terikat.contains(&node.id_unik));
         let mesh_opt = proyek.peta_mesh.get(&node.id_unik);
 
+        // Kurva awal/saat ini disiapkan sekali per layer, bukan per vertex.
+        let spline_siap = spline_opt.and_then(|s| s.siapkan_deformasi());
         let hitung_posisi_vertex = |v_pos: [f32; 2]| -> Pos2 {
             let mut p = posisi_lokal_ke_dunia(node, v_pos);
-            if let Some(sp) = spline_opt {
+            if let Some(siap) = spline_siap.as_ref() {
+                p = siap.deformasi(p);
+            } else if let Some(sp) = spline_opt {
                 p = sp.deformasi_titik_spline(p);
             }
             if let Some(wd) = warp_opt {
@@ -832,16 +918,29 @@ pub fn gambar_viewport(
                     }
                 }
             }
-        } else if state_ui.alat_aktif == AlatViewport::SplinePin && respon_vp.clicked() {
-            if let Some(id_terpilih) = proyek.id_terpilih.clone() {
-                if proyek.peta_mesh.contains_key(&id_terpilih) {
-                    if let Some(id_pin) =
-                        proyek.tambah_spline_pin_pada_layer(&id_terpilih, pos_dunia)
-                    {
-                        state_ui.tambah_log(
-                            "SPLINE",
-                            format!("Added '{}' to '{}'", id_pin, id_terpilih),
-                        );
+        } else if state_ui.alat_aktif == AlatViewport::SplinePin {
+            // Klik kanan selalu menambah pin; klik kiri hanya di area kosong (bukan di
+            // atas pin yang sudah ada) dan bukan bagian dari drag pin.
+            let klik_kanan = respon_vp.clicked_by(egui::PointerButton::Secondary);
+            let kena_pin = pin_spline_di_titik(&proyek, state_vp, pusat_vp, pos_pointer, 12.0)
+                .is_some();
+            let klik_kiri_kosong = respon_vp.clicked_by(egui::PointerButton::Primary)
+                && !ctrl_aktif
+                && !kena_pin
+                && !state_vp.pin_reposisi_baru_selesai
+                && state_vp.pin_spline_sedang_diseret.is_none()
+                && state_vp.drag_reposisi_pin.is_none();
+            if klik_kanan || klik_kiri_kosong {
+                if let Some(id_terpilih) = proyek.id_terpilih.clone() {
+                    if proyek.peta_mesh.contains_key(&id_terpilih) {
+                        if let Some(id_pin) =
+                            proyek.tambah_spline_pin_pada_layer(&id_terpilih, pos_dunia)
+                        {
+                            state_ui.tambah_log(
+                                "SPLINE",
+                                format!("Added '{}' to '{}'", id_pin, id_terpilih),
+                            );
+                        }
                     }
                 }
             }
@@ -868,13 +967,19 @@ pub fn gambar_viewport(
         state_vp.bone_sedang_diseret = None;
     } else if primary_pressed
         && respon_vp.hovered()
-        && state_ui.alat_aktif == AlatViewport::Select
+        && matches!(
+            state_ui.alat_aktif,
+            AlatViewport::Select | AlatViewport::SplinePin
+        )
         && state_vp.drag_gizmo.is_none()
+        && state_vp.drag_reposisi_pin.is_none()
     {
         if let Some(pos_ptr) = pointer_pos {
             let radius_klik = 18.0f32;
+            // Mode `Spline Pin` hanya mengurus pin spline; Warp/Bone/Pixel Picking di `Select`.
+            let mode_select = state_ui.alat_aktif == AlatViewport::Select;
             let mut kandidat_warp: Option<(String, usize, f32)> = None;
-            for wd in &proyek.daftar_warp_deformer {
+            for wd in proyek.daftar_warp_deformer.iter().filter(|_| mode_select) {
                 for (idx, titik) in wd.titik_kontrol.iter().enumerate() {
                     let jarak = pos_ptr.distance(state_vp.dunia_ke_layar(pusat_vp, *titik));
                     if jarak < radius_klik
@@ -901,7 +1006,7 @@ pub fn gambar_viewport(
                 }
                 if let Some((id_sp, idx, _)) = kandidat_spline {
                     state_vp.pin_spline_sedang_diseret = Some((id_sp, idx));
-                } else {
+                } else if mode_select {
                     let pose_cek = hitung_fk_rantai(&mut proyek.daftar_bone);
                     let mut kandidat_bone: Option<(String, f32)> = None;
                     for (idx, (_, ujung, _)) in pose_cek.iter().enumerate() {
@@ -988,34 +1093,130 @@ pub fn gambar_viewport(
         }
     }
 
-    // Gambar & interaksi Spline Mesh Deformer
+    // Gambar & interaksi Spline Mesh Deformer (kurva Catmull-Rom mulus)
+    let id_terpilih_spline = proyek.id_terpilih.clone();
     for spline in &mut proyek.daftar_spline_deformer {
-        for i in 0..spline.daftar_pin.len() {
+        let jumlah_pin = spline.daftar_pin.len();
+
+        // 1) Update posisi pin sesuai drag yang sedang berjalan.
+        for i in 0..jumlah_pin {
+            let info_reposisi = state_vp
+                .drag_reposisi_pin
+                .as_ref()
+                .filter(|d| d.id_layer_mesh == spline.id_layer_mesh && d.indeks == i)
+                .cloned();
+            if let (Some(drag), Some(pos_ptr)) = (info_reposisi, pointer_pos) {
+                if primary_down {
+                    let dunia = state_vp.layar_ke_dunia(pusat_vp, pos_ptr);
+                    let delta = [
+                        dunia[0] - drag.titik_tekan[0],
+                        dunia[1] - drag.titik_tekan[1],
+                    ];
+                    let pin = &mut spline.daftar_pin[i];
+                    pin.posisi_awal = [
+                        drag.posisi_awal[0] + delta[0],
+                        drag.posisi_awal[1] + delta[1],
+                    ];
+                    pin.posisi_saat_ini = [
+                        drag.posisi_saat_ini[0] + delta[0],
+                        drag.posisi_saat_ini[1] + delta[1],
+                    ];
+                }
+                continue;
+            }
+
             let sedang_diseret = state_vp
                 .pin_spline_sedang_diseret
                 .as_ref()
                 .map_or(false, |(id_aktif, idx_aktif)| {
                     id_aktif == &spline.id_layer_mesh && *idx_aktif == i
                 });
-            if sedang_diseret && primary_down && state_ui.alat_aktif == AlatViewport::Select {
+            if sedang_diseret
+                && primary_down
+                && matches!(
+                    state_ui.alat_aktif,
+                    AlatViewport::Select | AlatViewport::SplinePin
+                )
+            {
                 if let Some(pos_ptr) = pointer_pos {
                     spline.daftar_pin[i].posisi_saat_ini =
                         state_vp.layar_ke_dunia(pusat_vp, pos_ptr);
                 }
             }
+        }
 
-            let p_layar = state_vp.dunia_ke_layar(pusat_vp, spline.daftar_pin[i].posisi_saat_ini);
-            if i + 1 < spline.daftar_pin.len() {
-                let p_next =
-                    state_vp.dunia_ke_layar(pusat_vp, spline.daftar_pin[i + 1].posisi_saat_ini);
-                painter_kerja
-                    .line_segment([p_layar, p_next], Stroke::new(2.0, Color32::from_rgb(240, 120, 255)));
+        // 2) Garis kurva halus antar-pin (bukan garis lurus patah).
+        let titik_kurva: Vec<Pos2> = spline
+            .polyline_saat_ini()
+            .into_iter()
+            .map(|t| state_vp.dunia_ke_layar(pusat_vp, t))
+            .collect();
+        if titik_kurva.len() >= 2 {
+            painter_kerja.add(egui::Shape::line(
+                titik_kurva,
+                Stroke::new(2.0_f32, Color32::from_rgb(240, 120, 255)),
+            ));
+        }
+
+        // 3) Pin, indikator radius pengaruh, dan highlight mode reposisi.
+        let lebar_pengaruh = spline.lebar_pengaruh;
+        let kekerasan = spline.kekerasan;
+        for i in 0..jumlah_pin {
+            let pin = &spline.daftar_pin[i];
+            let p_layar = state_vp.dunia_ke_layar(pusat_vp, pin.posisi_saat_ini);
+            let sedang_diseret = state_vp
+                .pin_spline_sedang_diseret
+                .as_ref()
+                .map_or(false, |(id_aktif, idx_aktif)| {
+                    id_aktif == &spline.id_layer_mesh && *idx_aktif == i
+                });
+            let sedang_reposisi = state_vp.drag_reposisi_pin.as_ref().map_or(false, |d| {
+                d.id_layer_mesh == spline.id_layer_mesh && d.indeks == i
+            });
+            let terpilih = id_terpilih_spline.as_deref() == Some(pin.id_unik.as_str())
+                || id_terpilih_spline.as_deref() == Some(spline.id_layer_mesh.as_str());
+
+            if terpilih || sedang_diseret || sedang_reposisi {
+                let radius_layar = (lebar_pengaruh * 0.5).max(1.0) * state_vp.zoom;
+                painter_kerja.circle_stroke(
+                    p_layar,
+                    radius_layar,
+                    Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(240, 120, 255, 70)),
+                );
+                let inti_layar = (kekerasan.clamp(0.0, 1.0) * radius_layar).max(0.0);
+                if inti_layar > 1.5 {
+                    painter_kerja.circle_stroke(
+                        p_layar,
+                        inti_layar,
+                        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 210, 90, 90)),
+                    );
+                }
             }
+
             painter_kerja.circle_filled(
                 p_layar,
-                if sedang_diseret { 6.5 } else { 5.0 },
+                if sedang_diseret || sedang_reposisi {
+                    6.5
+                } else {
+                    5.0
+                },
                 Color32::from_rgb(240, 120, 255),
             );
+
+            if sedang_reposisi {
+                painter_kerja.circle_stroke(
+                    p_layar,
+                    11.0,
+                    Stroke::new(2.0_f32, Color32::from_rgb(0, 225, 255)),
+                );
+                painter_kerja.text(
+                    p_layar + Vec2::new(14.0, -18.0),
+                    egui::Align2::LEFT_BOTTOM,
+                    "Repositioning Pin (No Mesh Deformation)",
+                    egui::FontId::proportional(11.0),
+                    Color32::from_rgb(0, 225, 255),
+                );
+            }
         }
     }
 
