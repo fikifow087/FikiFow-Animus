@@ -262,21 +262,17 @@ impl DataSplineDeformer {
             .iter()
             .map(|p| p.posisi_saat_ini)
             .collect();
-        // Aktivitas per pin: seberapa jauh user menggeser pin dari state awal.
-        // 0.0 = pin diam, 1.0 = pin sedang ditarik (dipakai movement-aware falloff).
-        let aktivitas = self
-            .daftar_pin
-            .iter()
-            .map(|p| {
-                let dx = p.posisi_saat_ini[0] - p.posisi_awal[0];
-                let dy = p.posisi_saat_ini[1] - p.posisi_awal[1];
-                halus((dx * dx + dy * dy).sqrt() / AMBANG_GERAK_PIN)
-            })
-            .collect();
+        // Kurva diam total (tidak ada pin yang bergeser): mesh harus identitas
+        // eksak, bukan hasil pembulatan evaluasi kurva. Ini bukan gate per-pin;
+        // segmen yang tidak berubah tetap diam karena $C_1 == C_0$ di sana.
+        let statis = self.daftar_pin.iter().all(|p| {
+            (p.posisi_saat_ini[0] - p.posisi_awal[0]).abs() <= 1e-6
+                && (p.posisi_saat_ini[1] - p.posisi_awal[1]).abs() <= 1e-6
+        });
         Some(SplineSiap {
             awal,
             kini: KurvaSampel::baru(&pin_kini, SUBDIVISI_KURVA_SPLINE),
-            aktivitas,
+            statis,
             lebar_pengaruh: self.lebar_pengaruh,
             kekerasan: self.kekerasan,
         })
@@ -293,14 +289,49 @@ impl DataSplineDeformer {
             None => titik_awal,
         }
     }
+
+    /// Menggeser satu pin aktif sebesar `delta` sambil menarik pin tetangga di
+    /// dalam radius `Deform Path Width` secara elastis (*soft-pin propagation*).
+    ///
+    /// Bobot mengikuti `Deform Path Hardness`: pin di dalam lingkaran hardness
+    /// ikut bergeser penuh, lalu bobot meluruh mulus sampai `0.0` di tepi radius.
+    /// Hanya `posisi_saat_ini` yang berubah, sehingga mesh terdeformasi dari
+    /// bentuk awalnya (bukan ikut bergeser kaku).
+    pub fn geser_pin_dengan_pengaruh(&mut self, indeks_pin_aktif: usize, delta: [f32; 2]) {
+        let jumlah_pin = self.daftar_pin.len();
+        if jumlah_pin == 0 || indeks_pin_aktif >= jumlah_pin {
+            return;
+        }
+        if delta[0] == 0.0 && delta[1] == 0.0 {
+            return;
+        }
+        let radius = (self.lebar_pengaruh * 0.5).max(1.0);
+        let pusat = self.daftar_pin[indeks_pin_aktif].posisi_saat_ini;
+        let posisi: Vec<[f32; 2]> = self
+            .daftar_pin
+            .iter()
+            .map(|p| p.posisi_saat_ini)
+            .collect();
+        for (i, pin) in self.daftar_pin.iter_mut().enumerate() {
+            let bobot = if i == indeks_pin_aktif {
+                1.0
+            } else {
+                let dx = posisi[i][0] - pusat[0];
+                let dy = posisi[i][1] - pusat[1];
+                bobot_jangkauan((dx * dx + dy * dy).sqrt(), radius, self.kekerasan)
+            };
+            if bobot > 1e-5 {
+                pin.posisi_saat_ini = [
+                    posisi[i][0] + delta[0] * bobot,
+                    posisi[i][1] + delta[1] * bobot,
+                ];
+            }
+        }
+    }
 }
 
 /// Jumlah pass penghalusan medan tangen/normal (filter Laplacian 1-2-1).
 const PASS_PENGHALUSAN_NORMAL: usize = 3;
-
-/// Perpindahan minimum (piksel dunia) sebuah pin agar area di sekitarnya
-/// dianggap sedang ditarik user. Di bawah nilai ini area pin dianggap diam.
-const AMBANG_GERAK_PIN: f32 = 0.75;
 
 /// Batas aman offset sisi cekung terhadap radius kelengkungan kurva kini.
 const BATAS_KOMPRESI_DALAM: f32 = 0.85;
@@ -342,9 +373,19 @@ fn lerp2(a: [f32; 2], b: [f32; 2], t: f32) -> [f32; 2] {
     [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
 }
 
-fn halus(t: f32) -> f32 {
-    let x = t.clamp(0.0, 1.0);
-    x * x * (3.0 - 2.0 * x)
+/// Bobot radial: `1.0` di dalam inti hardness, lalu meluruh *smoothstep*
+/// mulus sampai `0.0` tepat di tepi `radius`.
+fn bobot_jangkauan(r: f32, radius: f32, kekerasan: f32) -> f32 {
+    let inti = kekerasan.clamp(0.0, 1.0) * radius;
+    if r <= inti {
+        return 1.0;
+    }
+    let jangkauan = radius - inti;
+    if jangkauan <= 1e-5 {
+        return 0.0;
+    }
+    let t = ((r - inti) / jangkauan).clamp(0.0, 1.0);
+    1.0 - (t * t * (3.0 - 2.0 * t))
 }
 
 /// Empat titik kontrol Catmull-Rom untuk rentang pin `i -> i+1`
@@ -638,8 +679,8 @@ impl KurvaSampel {
 pub struct SplineSiap {
     awal: KurvaSampel,
     kini: KurvaSampel,
-    /// Aktivitas per pin (`0.0` = diam, `1.0` = sedang ditarik).
-    aktivitas: Vec<f32>,
+    /// True bila seluruh pin diam (mesh harus identitas eksak).
+    statis: bool,
     lebar_pengaruh: f32,
     kekerasan: f32,
 }
@@ -647,6 +688,9 @@ pub struct SplineSiap {
 impl SplineSiap {
     /// Lihat [`DataSplineDeformer::deformasi_titik_spline`].
     pub fn deformasi(&self, titik_awal: [f32; 2]) -> [f32; 2] {
+        if self.statis {
+            return titik_awal;
+        }
         let proy = self.awal.proyeksi(titik_awal);
         let (tan0, normal0) = self.awal.frame_pada(proy.segmen, proy.t);
         let dx = titik_awal[0] - proy.posisi[0];
@@ -660,7 +704,9 @@ impl SplineSiap {
             return titik_awal;
         }
 
-        let bobot = self.bobot_falloff(r, radius) * self.bobot_gerak(proy.seg_pin, proy.t_pin);
+        // Tanpa gate per-pin: pada segmen yang tidak berubah $C_1 == C_0$,
+        // sehingga vertex di sana otomatis diam walau tidak ada pengali aktivitas.
+        let bobot = self.bobot_falloff(r, radius);
         if bobot <= 1e-5 {
             return titik_awal;
         }
@@ -685,30 +731,7 @@ impl SplineSiap {
 
     /// Bobot radial berdasarkan `Deform Path Width` / `Deform Path Hardness`.
     fn bobot_falloff(&self, r: f32, radius: f32) -> f32 {
-        let inti = self.kekerasan.clamp(0.0, 1.0) * radius;
-        if r <= inti {
-            return 1.0;
-        }
-        let jangkauan = radius - inti;
-        if jangkauan <= 1e-5 {
-            return 0.0;
-        }
-        let t = ((r - inti) / jangkauan).clamp(0.0, 1.0);
-        1.0 - (t * t * (3.0 - 2.0 * t))
-    }
-
-    /// Bobot gerak lokal: meluruh mulus ke `0.0` di sekitar pin yang diam
-    /// sehingga bagian yang tidak ditarik user tetap diam total.
-    fn bobot_gerak(&self, seg_pin: usize, t_pin: f32) -> f32 {
-        if self.aktivitas.is_empty() {
-            return 0.0;
-        }
-        if self.aktivitas.len() < 2 {
-            return self.aktivitas[0];
-        }
-        let i = seg_pin.min(self.aktivitas.len() - 2);
-        let t = t_pin.clamp(0.0, 1.0);
-        self.aktivitas[i] + (self.aktivitas[i + 1] - self.aktivitas[i]) * t
+        bobot_jangkauan(r, radius, self.kekerasan)
     }
 
     /// Pemetaan interior: posisi pada `(segmen pin, t lokal)` yang sama di $C_1$,
@@ -904,6 +927,47 @@ mod uji_kurva_spline {
         assert!((spline.lebar_pengaruh - 200.0).abs() < 1e-6);
         assert!((spline.kekerasan - 0.5).abs() < 1e-6);
         assert_eq!(spline.daftar_pin.len(), 1);
+    }
+
+    #[test]
+    fn uji_geser_pin_membawa_pin_tetangga() {
+        let mut spline = DataSplineDeformer::baru("Hair Base".to_string());
+        spline.daftar_pin = vec![
+            pin([0.0, 0.0]),
+            pin([60.0, 0.0]),
+            pin([120.0, 0.0]),
+            pin([400.0, 0.0]),
+        ];
+        // Radius pengaruh = 240 * 0.5 = 120 (sama dengan radius falloff mesh).
+        spline.lebar_pengaruh = 240.0;
+        spline.kekerasan = 0.0;
+
+        spline.geser_pin_dengan_pengaruh(0, [0.0, 120.0]);
+
+        // Pin aktif bergeser penuh.
+        assert!(dekat(spline.daftar_pin[0].posisi_saat_ini, [0.0, 120.0], 1e-3));
+        // Pin tetangga ikut bergeser sebagian (elastis, bukan kaku).
+        let tetangga = spline.daftar_pin[1].posisi_saat_ini;
+        assert!(
+            tetangga[1] > 0.0 && tetangga[1] < 120.0,
+            "pin ke-2 harus ikut tertarik sebagian: {tetangga:?}"
+        );
+        // Pin di tepi radius & di luarnya tidak bergerak.
+        assert!(dekat(spline.daftar_pin[2].posisi_saat_ini, [120.0, 0.0], 1e-3));
+        assert!(dekat(spline.daftar_pin[3].posisi_saat_ini, [400.0, 0.0], 1e-3));
+    }
+
+    #[test]
+    fn uji_geser_pin_hardness_penuh_di_dalam_inti() {
+        let mut spline = DataSplineDeformer::baru("Hair Base".to_string());
+        spline.daftar_pin = vec![pin([0.0, 0.0]), pin([50.0, 0.0]), pin([110.0, 0.0])];
+        spline.lebar_pengaruh = 240.0; // radius 120
+        spline.kekerasan = 1.0; // seluruh radius adalah inti keras
+
+        spline.geser_pin_dengan_pengaruh(0, [0.0, 40.0]);
+        // Dengan hardness 100%, pin di dalam radius bergeser penuh bersama pin aktif.
+        assert!(dekat(spline.daftar_pin[1].posisi_saat_ini, [50.0, 40.0], 1e-3));
+        assert!(dekat(spline.daftar_pin[2].posisi_saat_ini, [110.0, 40.0], 1e-3));
     }
 
     #[test]

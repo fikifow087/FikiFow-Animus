@@ -1139,8 +1139,14 @@ pub fn gambar_viewport(
                 )
             {
                 if let Some(pos_ptr) = pointer_pos {
-                    spline.daftar_pin[i].posisi_saat_ini =
-                        state_vp.layar_ke_dunia(pusat_vp, pos_ptr);
+                    // Soft-pin propagation: pin tetangga di dalam `Deform Path Width`
+                    // ikut tertarik elastis, sehingga kurva & mesh tidak patah.
+                    let target = state_vp.layar_ke_dunia(pusat_vp, pos_ptr);
+                    let lama = spline.daftar_pin[i].posisi_saat_ini;
+                    spline.geser_pin_dengan_pengaruh(
+                        i,
+                        [target[0] - lama[0], target[1] - lama[1]],
+                    );
                 }
             }
         }
