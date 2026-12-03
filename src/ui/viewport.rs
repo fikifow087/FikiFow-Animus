@@ -1,7 +1,8 @@
 use crate::model::{
-    hitung_bobot_vertex, hitung_fk_rantai, hitung_ik_dua_tulang, mode_di_titik,
-    pilih_layer_di_titik, posisi_lokal_ke_dunia, terapkan_drag_gizmo, DragGizmo, GeometriGizmo,
-    ModeDragGizmo, ModeKinematika, NodeHierarki, ProyekAnimus, TipeNode,
+    dunia_ke_piksel_kanvas, hitung_bobot_vertex, hitung_fk_rantai, hitung_ik_dua_tulang,
+    mode_di_titik, pilih_layer_di_titik, posisi_lokal_ke_dunia, terapkan_drag_gizmo,
+    titik_di_dalam_kanvas, DragGizmo, GeometriGizmo, ModeDragGizmo, ModeKinematika, NodeHierarki,
+    ProyekAnimus, TipeNode,
 };
 use crate::preferensi::{JenisTema, KonfigurasiTema, PengaturanAplikasi, PenyaringTampilan};
 use crate::ui::gl_renderer::{
@@ -40,6 +41,17 @@ pub struct StateViewport {
     /// Warna solid latar belakang kanvas (di atas checkerboard) & opasitasnya (0.0..=1.0).
     pub warna_kanvas_solid: Color32,
     pub opasitas_kanvas_solid: f32,
+    /// Posisi kursor terakhir di area kerja Viewport (koordinat dunia kanvas).
+    pub posisi_kursor_dunia: Option<[f32; 2]>,
+    /// Posisi kursor terakhir dalam piksel kanvas (0 = pojok kiri-atas).
+    pub posisi_kursor_piksel_kanvas: Option<[f32; 2]>,
+    /// True bila kursor berada di dalam batas dimensi kanvas.
+    pub kursor_di_dalam_kanvas: bool,
+    /// Rect area kerja & kanvas frame terakhir (HUD, tangkapan MCP, info spasial).
+    pub rect_kerja_terakhir: Rect,
+    pub rect_kanvas_terakhir: Rect,
+    /// Overlay mengambang disembunyikan sementara saat MCP meminta tangkapan canvas-only.
+    pub sembunyikan_overlay_mcp: bool,
 }
 
 impl Default for StateViewport {
@@ -61,6 +73,12 @@ impl Default for StateViewport {
             opasitas_terpasang: HashMap::new(),
             warna_kanvas_solid: Color32::from_rgb(220, 220, 220),
             opasitas_kanvas_solid: 0.0,
+            posisi_kursor_dunia: None,
+            posisi_kursor_piksel_kanvas: None,
+            kursor_di_dalam_kanvas: false,
+            rect_kerja_terakhir: Rect::ZERO,
+            rect_kanvas_terakhir: Rect::ZERO,
+            sembunyikan_overlay_mcp: false,
         }
     }
 }
@@ -195,6 +213,27 @@ pub fn gambar_viewport(
         }
     }
 
+    // === Pelacakan kursor untuk HUD koordinat & info spasial MCP ===
+    state_vp.rect_kerja_terakhir = rect_kerja;
+    match ctx.pointer_latest_pos() {
+        Some(pos) if rect_kerja.contains(pos) => {
+            let dunia = state_vp.layar_ke_dunia(pusat_vp, pos);
+            state_vp.posisi_kursor_dunia = Some(dunia);
+            state_vp.posisi_kursor_piksel_kanvas = Some(dunia_ke_piksel_kanvas(
+                dunia,
+                proyek.lebar_kanvas,
+                proyek.tinggi_kanvas,
+            ));
+            state_vp.kursor_di_dalam_kanvas =
+                titik_di_dalam_kanvas(dunia, proyek.lebar_kanvas, proyek.tinggi_kanvas);
+        }
+        _ => {
+            state_vp.posisi_kursor_dunia = None;
+            state_vp.posisi_kursor_piksel_kanvas = None;
+            state_vp.kursor_di_dalam_kanvas = false;
+        }
+    }
+
     let painter_kerja = ui.painter_at(rect_kerja);
 
     // === Universal Transform Gizmo ===
@@ -279,6 +318,7 @@ pub fn gambar_viewport(
         painter_kerja.rect_filled(rect_kanvas, 0.0, warna_solid);
     }
     painter_kerja.rect_stroke(rect_kanvas, 0.0, Stroke::new(1.0, palet.garis_kanvas));
+    state_vp.rect_kanvas_terakhir = rect_kanvas;
 
     let pakai_gl_kanvas = state_vp.renderer_gl.is_some();
     let pakai_custom_kanvas = pakai_gl_kanvas || state_vp.pakai_wgpu_kanvas;
@@ -1038,7 +1078,7 @@ pub fn gambar_viewport(
     // Universal Transform Gizmo digambar paling atas (di atas tekstur, wireframe,
     // titik kontrol, dan garis bantu) dengan ukuran layar yang konstan.
     if let Some(info) = saring_gizmo_aktif(
-        state_ui.tampilkan_gizmo_transform,
+        state_ui.tampilkan_gizmo_transform && !state_vp.sembunyikan_overlay_mcp,
         info_gizmo_terpilih(proyek, state_vp, pusat_vp),
     ) {
         gambar_gizmo_transform(&painter_kerja, &info, state_vp.drag_gizmo.as_ref());
@@ -1063,6 +1103,10 @@ pub fn gambar_viewport(
     egui::Area::new(egui::Id::new("kontrol_warna_kanvas_vp"))
         .fixed_pos(Pos2::new(rect_kerja.min.x + 8.0, rect_kerja.min.y + 8.0))
         .show(ctx, |ui| {
+            // Overlay disembunyikan saat MCP meminta tangkapan canvas-only.
+            if state_vp.sembunyikan_overlay_mcp {
+                return;
+            }
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label("Canvas:");
@@ -1093,6 +1137,10 @@ pub fn gambar_viewport(
     egui::Area::new(egui::Id::new("toolbar_vertikal_vp"))
         .fixed_pos(Pos2::new(rect_kerja.min.x + 8.0, rect_kerja.min.y + 46.0))
         .show(ctx, |ui| {
+            // Overlay disembunyikan saat MCP meminta tangkapan canvas-only.
+            if state_vp.sembunyikan_overlay_mcp {
+                return;
+            }
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 ui.vertical(|ui| {
                     let aktif = state_ui.tampilkan_gizmo_transform;
@@ -1150,7 +1198,11 @@ pub fn gambar_viewport(
 
     // Chip toggle Rulers & Guides digambar paling akhir agar tidak tertutup kanvas/tekstur
     // di viewport. Widget tetap menang atas area drag karena didaftarkan setelahnya.
-    gambar_toggle_guide(ui, rect_kerja, pengaturan, &palet);
+    // HUD koordinat & chip Rulers ikut disembunyikan saat tangkapan MCP canvas-only.
+    if !state_vp.sembunyikan_overlay_mcp {
+        gambar_toggle_guide(ui, rect_kerja, pengaturan, &palet);
+        gambar_hud_koordinat(&painter_kerja, rect_kerja, state_vp, proyek, &palet);
+    }
 }
 
 /// Chip melayang di pojok kanan-atas Viewport untuk menyalakan/mematikan Rulers & Guides.
@@ -1197,6 +1249,60 @@ fn gambar_toggle_guide(
                 });
             });
     });
+}
+
+/// HUD koordinat kursor real-time di pojok kanan-bawah area kerja Viewport.
+///
+/// Angka memakai font monospace supaya lebar teks tidak bergetar saat nilai
+/// berubah cepat. Koordinat dunia (X/Y) memakai pusat kanvas sebagai (0, 0),
+/// sedangkan `Px` memakai piksel kanvas (0 = pojok kiri-atas).
+fn gambar_hud_koordinat(
+    painter: &egui::Painter,
+    rect_kerja: Rect,
+    state_vp: &StateViewport,
+    proyek: &ProyekAnimus,
+    palet: &PaletViewport,
+) {
+    let teks = match (
+        state_vp.posisi_kursor_dunia,
+        state_vp.posisi_kursor_piksel_kanvas,
+    ) {
+        (Some(dunia), Some(piksel)) => {
+            let penanda = if state_vp.kursor_di_dalam_kanvas {
+                ""
+            } else {
+                "  (outside canvas)"
+            };
+            format!(
+                "X: {:.1}  Y: {:.1}  |  Px: ({:.0}, {:.0}){}  |  Canvas: {}×{}",
+                dunia[0],
+                dunia[1],
+                piksel[0],
+                piksel[1],
+                penanda,
+                proyek.lebar_kanvas,
+                proyek.tinggi_kanvas
+            )
+        }
+        _ => format!(
+            "X: —  Y: —  |  Canvas: {}×{}",
+            proyek.lebar_kanvas, proyek.tinggi_kanvas
+        ),
+    };
+
+    let galley = painter.layout_no_wrap(
+        teks,
+        egui::FontId::monospace(11.0),
+        palet.teks_tab,
+    );
+    let padding = Vec2::new(8.0, 4.0);
+    let ukuran = galley.size() + padding * 2.0;
+    let pojok = Pos2::new(
+        rect_kerja.max.x - 8.0 - ukuran.x,
+        rect_kerja.max.y - 8.0 - ukuran.y,
+    );
+    painter.rect_filled(Rect::from_min_size(pojok, ukuran), 6.0, palet.chip);
+    painter.galley(pojok + padding, galley, palet.teks_tab);
 }
 
 fn state_ui_terpilih(proyek: &ProyekAnimus, id: &str) -> bool {

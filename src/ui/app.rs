@@ -1,4 +1,4 @@
-use crate::mcp::mulai_listener_mcp_tcp;
+use crate::mcp::{mulai_listener_mcp_tcp, JembatanMcp};
 use crate::model::{ModeKerja, ProyekAnimus};
 use crate::preferensi::{
     baca_tombol, inisialisasi_folder_preferensi, JenisTema, KonfigurasiTema, PengaturanAplikasi,
@@ -22,6 +22,8 @@ pub struct AplikasiAnimus {
     pub proyek_bersama: Arc<Mutex<ProyekAnimus>>,
     pub state_vp: StateViewport,
     pub state_ui: StateAntarmuka,
+    /// Jembatan info & tangkapan layar untuk server MCP (port dari Preferences).
+    pub jembatan_mcp: JembatanMcp,
     pub pengaturan: PengaturanAplikasi,
     pub tema_dark: KonfigurasiTema,
     pub tema_light: KonfigurasiTema,
@@ -47,8 +49,13 @@ impl AplikasiAnimus {
         };
         tema_aktif.terapkan_ke_egui(&cc.egui_ctx);
 
-        // Jalankan server MCP TCP latar belakang
-        mulai_listener_mcp_tcp(Arc::clone(&proyek_bersama), pengaturan.port_mcp);
+        // Jalankan server MCP TCP latar belakang (dengan jembatan GUI untuk info spasial & screenshot)
+        let jembatan_mcp = JembatanMcp::baru(cc.egui_ctx.clone());
+        mulai_listener_mcp_tcp(
+            Arc::clone(&proyek_bersama),
+            pengaturan.port_mcp,
+            jembatan_mcp.clone(),
+        );
 
         let mut state_ui = StateAntarmuka::default();
         state_ui.tambah_log(
@@ -101,6 +108,7 @@ impl AplikasiAnimus {
             proyek_bersama,
             state_vp,
             state_ui,
+            jembatan_mcp,
             pengaturan,
             tema_dark,
             tema_light,
@@ -237,6 +245,15 @@ impl eframe::App for AplikasiAnimus {
         if ctx.input(|i| i.key_pressed(egui::Key::F1)) {
             self.state_ui.tampilkan_konsol_f1 = !self.state_ui.tampilkan_konsol_f1;
         }
+
+        // MCP: tangani hasil screenshot frame sebelumnya & minta frame baru bila perlu.
+        // Dijalankan sebelum guard proyek dikunci agar tangkapan tidak deadlock.
+        self.jembatan_mcp.tangani_frame(ctx);
+        // Tangkapan canvas-only harus bersih dari overlay mengambang Viewport.
+        self.state_vp.sembunyikan_overlay_mcp = matches!(
+            self.jembatan_mcp.mode_menunggu(),
+            Some(crate::mcp::jembatan::ModeTangkapan::CanvasOnly)
+        );
 
         let dt = ctx.input(|i| i.stable_dt).min(0.1);
         // Pinjam `Arc` dulu (bukan `self`) agar guard proyek tidak memblokir `&mut self`
@@ -525,6 +542,9 @@ impl eframe::App for AplikasiAnimus {
                     &mut self.pengaturan,
                 );
             });
+
+        // Snapshot camera & kursor Viewport untuk MCP (get_canvas_info / capture_viewport).
+        self.jembatan_mcp.perbarui_info(ctx, &self.state_vp, &proyek);
 
         // Jendela mengambang (Clipping Mask, Bind To Layer, PSD Import, Console F1)
         gambar_jendela_khusus(ctx, &mut proyek, &mut self.state_ui);

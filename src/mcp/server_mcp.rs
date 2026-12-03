@@ -1,6 +1,8 @@
+use crate::mcp::jembatan::{HasilTangkap, JembatanMcp, ModeTangkapan};
+use crate::model::kompresi_gambar::ke_base64;
 use crate::model::{
-    bangun_auto_mesh, validasi_nama_unik, DataGambarLayer, NodeHierarki, ParameterAutoMesh,
-    ProyekAnimus, TipeNode, TipeInterpolasi, TrackAnimasi,
+    bangun_auto_mesh, batas_dunia_kanvas, validasi_nama_unik, DataGambarLayer, NodeHierarki,
+    ParameterAutoMesh, ProyekAnimus, TipeNode, TipeInterpolasi, TrackAnimasi,
 };
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
@@ -39,9 +41,20 @@ fn kembalikan_gambar_sementara(
     }
 }
 
-/// Memproses satu permintaan JSON-RPC 2.0 MCP terhadap `ProyekAnimus`.
+/// Memproses satu permintaan JSON-RPC 2.0 MCP terhadap `ProyekAnimus` tanpa jembatan GUI
+/// (dipakai mode stdio & unit test: tangkapan layar tidak tersedia).
 /// Mengembalikan `Value::Null` untuk notifikasi (tanpa `id`) yang tidak boleh dibalas.
 pub fn proses_permintaan_mcp(proyek: &mut ProyekAnimus, baris_json: &str) -> Value {
+    proses_permintaan_mcp_dengan_jembatan(proyek, baris_json, None)
+}
+
+/// Seperti [`proses_permintaan_mcp`], tetapi dapat membaca camera/kursor Viewport
+/// dan meminta tangkapan layar lewat `jembatan` (saat GUI Animus aktif).
+pub fn proses_permintaan_mcp_dengan_jembatan(
+    proyek: &mut ProyekAnimus,
+    baris_json: &str,
+    jembatan: Option<&JembatanMcp>,
+) -> Value {
     let req: Value = match serde_json::from_str(baris_json) {
         Ok(v) => v,
         Err(e) => {
@@ -200,13 +213,39 @@ pub fn proses_permintaan_mcp(proyek: &mut ProyekAnimus, baris_json: &str) -> Val
                         "properties": { "target_id": { "type": "string" } },
                         "required": ["target_id"]
                     }
+                },
+                {
+                    "name": "get_canvas_info",
+                    "description": "Structured spatial data: canvas size, world bounds, camera, live cursor position, and world positions/bounding boxes of visible layers, Bones, Spline Pins and Warp Deformers. Call this before placing Bones, Spline Pins or Warp Deformers instead of guessing coordinates.",
+                    "inputSchema": { "type": "object", "properties": {} }
+                },
+                {
+                    "name": "get_viewport_state",
+                    "description": "Live Viewport camera and cursor state (zoom, pan, canvas rect on screen, cursor in world/pixel/UV coordinates). Returns available:false when the Animus GUI is not running.",
+                    "inputSchema": { "type": "object", "properties": {} }
+                },
+                {
+                    "name": "capture_viewport",
+                    "description": "Capture a PNG of the running Animus editor. mode 'full_window' captures the whole window (Hierarchy, Viewport, Inspector, Toolbar); mode 'canvas_only' captures only the visible canvas content and returns a pixel-to-world mapping so rig placements are exact. Canvas coordinates use world space with (0,0) at the canvas center; 'pixel' coordinates use the canvas top-left origin (0..width, 0..height).",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "mode": {
+                                "type": "string",
+                                "enum": ["full_window", "canvas_only"],
+                                "default": "full_window",
+                                "description": "full_window = entire editor UI, canvas_only = canvas content only with coordinate mapping"
+                            }
+                        },
+                        "required": []
+                    }
                 }
             ]
         })),
         "tools/call" => {
             let nama_tool = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
             let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
-            eksekusi_tool_mcp(proyek, nama_tool, &args)
+            eksekusi_tool_mcp(proyek, nama_tool, &args, jembatan)
         }
         _ => Err((-32601, format!("Method not found: {}", metode))),
     };
@@ -225,6 +264,7 @@ fn eksekusi_tool_mcp(
     proyek: &mut ProyekAnimus,
     nama_tool: &str,
     args: &Value,
+    jembatan: Option<&JembatanMcp>,
 ) -> Result<Value, (i32, String)> {
     match nama_tool {
         "get_hierarchy" => {
@@ -437,8 +477,348 @@ fn eksekusi_tool_mcp(
             proyek.hapus_node_hierarki(target);
             Ok(hasil_teks(format!("Deleted node '{}'", target)))
         }
+        "get_canvas_info" => Ok(hasil_teks(info_spasial_kanvas(proyek, jembatan).to_string())),
+        "get_viewport_state" => Ok(hasil_teks(info_state_viewport(jembatan).to_string())),
+        "capture_viewport" => jalankan_tangkapan_viewport(jembatan, args),
         _ => Err((-32601, format!("Unknown tool: {}", nama_tool))),
     }
+}
+
+/// Membaca nama mode tangkapan dari argumen tool (default `full_window`).
+fn mode_dari_args(args: &Value) -> Result<ModeTangkapan, (i32, String)> {
+    let nama = args
+        .get("mode")
+        .and_then(|v| v.as_str())
+        .unwrap_or("full_window");
+    ModeTangkapan::dari_nama(nama).ok_or((
+        -32602,
+        format!(
+            "Unknown capture mode '{}'. Use 'full_window' or 'canvas_only'.",
+            nama
+        ),
+    ))
+}
+
+/// Menjalankan `capture_viewport` (membutuhkan GUI Animus yang sedang berjalan).
+fn jalankan_tangkapan_viewport(
+    jembatan: Option<&JembatanMcp>,
+    args: &Value,
+) -> Result<Value, (i32, String)> {
+    let mode = mode_dari_args(args)?;
+    let jembatan = jembatan.ok_or((
+        -32000,
+        "Screenshots require the running Animus GUI (MCP :7420). Start the editor and retry."
+            .to_string(),
+    ))?;
+    let hasil = jembatan.tangkap(mode).map_err(|e| (-32000, e))?;
+    Ok(respons_tangkapan(hasil))
+}
+
+/// Menyusun respons MCP: metadata spasial (teks JSON) + gambar PNG (Base64).
+fn respons_tangkapan(hasil: HasilTangkap) -> Value {
+    let mode = hasil.mode;
+    let jalur_file = simpan_png_sementara(&hasil.png).ok();
+    // Metadata pemetaan + titik kalibrasi siap pakai (piksel gambar ↔ dunia).
+    let canvas_to_world = match hasil.pemetaan {
+        Some(p) => {
+            let mut v = serde_json::to_value(p).unwrap_or(Value::Null);
+            v["canvas_center_in_image_pixels"] = json!(p.dunia_ke_piksel_gambar([0.0, 0.0]));
+            v["image_origin_in_canvas_pixels"] = json!(p.piksel_gambar_ke_piksel_kanvas([0.0, 0.0]));
+            v["world_at_image_center"] = json!(p.piksel_gambar_ke_dunia([
+                p.lebar_gambar as f32 * 0.5,
+                p.tinggi_gambar as f32 * 0.5,
+            ]));
+            v
+        }
+        None => Value::Null,
+    };
+    let meta = json!({
+        "mode": mode.nama(),
+        "image": {
+            "width": hasil.lebar_gambar,
+            "height": hasil.tinggi_gambar,
+            "mime_type": "image/png",
+            "pixels_per_point": hasil.pixels_per_point,
+            "source_origin_px": [hasil.piksel_asal[0], hasil.piksel_asal[1]],
+            "file_path": jalur_file,
+        },
+        "viewport_rect_on_screen_points": rect_json(hasil.rect_kerja),
+        "canvas_rect_on_screen_points": rect_json(hasil.rect_kanvas),
+        "canvas_to_world": canvas_to_world,
+        "notes": [
+            "world (0,0) is the canvas center; canvas pixel (0,0) is the canvas top-left",
+            "For canvas_only, world = asal_dunia + image_pixel / skala_piksel_per_unit",
+            "For full_window, image_pixel = screen_point * pixels_per_point",
+        ],
+    });
+    json!({
+        "content": [
+            { "type": "text", "text": meta.to_string() },
+            { "type": "image", "data": ke_base64(&hasil.png), "mimeType": "image/png" }
+        ]
+    })
+}
+
+/// Menyimpan PNG tangkapan ke folder sementara agar agen MCP bisa membacanya dari disk.
+fn simpan_png_sementara(png: &[u8]) -> Result<String, String> {
+    let direktori = std::env::temp_dir().join("fikifow_animus_mcp");
+    std::fs::create_dir_all(&direktori)
+        .map_err(|e| format!("Failed to create capture folder: {e}"))?;
+    let nama = format!(
+        "animus_capture_{}.png",
+        chrono::Local::now().format("%Y%m%d_%H%M%S_%3f")
+    );
+    let jalur = direktori.join(nama);
+    std::fs::write(&jalur, png).map_err(|e| format!("Failed to write capture PNG: {e}"))?;
+    Ok(jalur.to_string_lossy().to_string())
+}
+
+fn rect_json(rect: egui::Rect) -> Value {
+    json!({
+        "x": rect.min.x,
+        "y": rect.min.y,
+        "width": rect.width(),
+        "height": rect.height(),
+    })
+}
+
+/// Info kanvas, camera, kursor, dan seluruh posisi rig untuk penempatan presisi.
+fn info_spasial_kanvas(proyek: &ProyekAnimus, jembatan: Option<&JembatanMcp>) -> Value {
+    let (min_x, max_x, min_y, max_y) =
+        batas_dunia_kanvas(proyek.lebar_kanvas, proyek.tinggi_kanvas);
+    let info = jembatan.map(|j| j.info());
+    let (viewport, kursor) = match &info {
+        Some(i) => (
+            json!({
+                "available": true,
+                "zoom": i.zoom,
+                "pan": i.pan,
+                "pixels_per_point": i.pixels_per_point,
+                "viewport_rect": i.viewport_rect,
+                "canvas_rect": i.canvas_rect,
+                "canvas_fully_visible": i.kanvas_tampak_penuh,
+            }),
+            json!({
+                "in_viewport": i.kursor_di_viewport,
+                "in_canvas": i.di_dalam_kanvas,
+                "world": i.kursor_dunia,
+                "pixel": i.kursor_piksel,
+                "uv": i.kursor_uv,
+            }),
+        ),
+        None => (
+            json!({
+                "available": false,
+                "reason": "Animus GUI is not running or has not drawn a frame yet",
+            }),
+            json!({
+                "in_viewport": false,
+                "in_canvas": false,
+                "world": null,
+                "pixel": null,
+                "uv": null,
+            }),
+        ),
+    };
+
+    json!({
+        "document": proyek.nama_dokumen,
+        "canvas": {
+            "width": proyek.lebar_kanvas,
+            "height": proyek.tinggi_kanvas,
+            "world_bounds": {
+                "min_x": min_x,
+                "max_x": max_x,
+                "min_y": min_y,
+                "max_y": max_y,
+            },
+            "pixel_origin": "top-left",
+        },
+        "viewport": viewport,
+        "cursor": kursor,
+        "layers": daftar_layer_spasial(proyek),
+        "bones": daftar_bone_spasial(proyek),
+        "spline_pins": daftar_pin_spasial(proyek),
+        "warp_deformers": daftar_warp_spasial(proyek),
+    })
+}
+
+/// State camera & kursor Viewport saja (tanpa data scene).
+fn info_state_viewport(jembatan: Option<&JembatanMcp>) -> Value {
+    match jembatan {
+        Some(j) => match serde_json::to_value(j.info()) {
+            Ok(mut v) => {
+                v["available"] = json!(true);
+                v
+            }
+            Err(e) => json!({ "available": false, "reason": e.to_string() }),
+        },
+        None => json!({
+            "available": false,
+            "reason": "Animus GUI is not running or has not drawn a frame yet",
+        }),
+    }
+}
+
+/// Bounding box dunia sebuah quad layer (memperhitungkan rotasi).
+fn bbox_quad(
+    posisi: [f32; 2],
+    rotasi_derajat: f32,
+    lebar: f32,
+    tinggi: f32,
+) -> ([f32; 2], [f32; 2]) {
+    let (sin, cos) = rotasi_derajat.to_radians().sin_cos();
+    let setengah = [lebar * 0.5, tinggi * 0.5];
+    let sudut = [
+        [-setengah[0], -setengah[1]],
+        [setengah[0], -setengah[1]],
+        [setengah[0], setengah[1]],
+        [-setengah[0], setengah[1]],
+    ];
+    let mut min = [f32::INFINITY; 2];
+    let mut max = [f32::NEG_INFINITY; 2];
+    for s in sudut {
+        let x = posisi[0] + s[0] * cos - s[1] * sin;
+        let y = posisi[1] + s[0] * sin + s[1] * cos;
+        min[0] = min[0].min(x);
+        min[1] = min[1].min(y);
+        max[0] = max[0].max(x);
+        max[1] = max[1].max(y);
+    }
+    (min, max)
+}
+
+fn daftar_layer_spasial(proyek: &ProyekAnimus) -> Value {
+    let mut hasil: Vec<Value> = Vec::new();
+    kumpulkan_layer_spasial(&proyek.folder_character, &mut hasil);
+    Value::Array(hasil)
+}
+
+fn kumpulkan_layer_spasial(node: &NodeHierarki, hasil: &mut Vec<Value>) {
+    if !node.terlihat {
+        return;
+    }
+    match node.tipe {
+        TipeNode::RasterLayer => {
+            let (lebar, tinggi) = node
+                .data_gambar
+                .as_ref()
+                .map(|g| (g.lebar as f32, g.tinggi as f32))
+                .unwrap_or((0.0, 0.0));
+            let (min, max) = bbox_quad(
+                node.transformasi.posisi,
+                node.transformasi.rotasi_derajat,
+                lebar,
+                tinggi,
+            );
+            hasil.push(json!({
+                "id": node.id_unik,
+                "type": "raster_layer",
+                "position": node.transformasi.posisi,
+                "rotation_degrees": node.transformasi.rotasi_derajat,
+                "scale": node.transformasi.skala,
+                "size": [lebar, tinggi],
+                "bbox": { "min": min, "max": max },
+            }));
+            for anak in &node.daftar_anak {
+                kumpulkan_layer_spasial(anak, hasil);
+            }
+        }
+        TipeNode::Group | TipeNode::FolderRoot(_) => {
+            for anak in &node.daftar_anak {
+                kumpulkan_layer_spasial(anak, hasil);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn daftar_bone_spasial(proyek: &ProyekAnimus) -> Value {
+    let daftar: Vec<Value> = proyek
+        .daftar_bone
+        .iter()
+        .map(|bone| {
+            let (sin, cos) = bone.rotasi_lokal_derajat.to_radians().sin_cos();
+            let ujung = [
+                bone.posisi_pangkal[0] + bone.panjang * cos,
+                bone.posisi_pangkal[1] + bone.panjang * sin,
+            ];
+            json!({
+                "id": bone.id_unik,
+                "parent": bone.id_bone_induk,
+                "base_position": bone.posisi_pangkal,
+                "tip_position": ujung,
+                "length": bone.panjang,
+                "rotation_degrees": bone.rotasi_lokal_derajat,
+                "layers": bone.daftar_layer_terikat,
+            })
+        })
+        .collect();
+    Value::Array(daftar)
+}
+
+fn daftar_pin_spasial(proyek: &ProyekAnimus) -> Value {
+    let mut daftar: Vec<Value> = Vec::new();
+    for spline in &proyek.daftar_spline_deformer {
+        for pin in &spline.daftar_pin {
+            daftar.push(json!({
+                "id": pin.id_unik,
+                "layer_id": spline.id_layer_mesh,
+                "position": pin.posisi_saat_ini,
+                "rest_position": pin.posisi_awal,
+            }));
+        }
+    }
+    Value::Array(daftar)
+}
+
+fn daftar_warp_spasial(proyek: &ProyekAnimus) -> Value {
+    let daftar: Vec<Value> = proyek
+        .daftar_warp_deformer
+        .iter()
+        .map(|warp| {
+            let (min, max) = bbox_quad(
+                warp.posisi_pusat,
+                0.0,
+                warp.lebar,
+                warp.tinggi,
+            );
+            json!({
+                "id": warp.id_unik,
+                "center": warp.posisi_pusat,
+                "size": [warp.lebar, warp.tinggi],
+                "bbox": { "min": min, "max": max },
+                "layers": warp.daftar_layer_terikat,
+            })
+        })
+        .collect();
+    Value::Array(daftar)
+}
+
+/// Menangani `capture_viewport` **sebelum** guard `ProyekAnimus` dikunci.
+///
+/// Tangkapan layar menunggu frame GUI, sedangkan GUI mengunci proyek setiap frame;
+/// menunggu sambil memegang guard akan deadlock. Mengembalikan `None` bila baris
+/// JSON bukan permintaan `capture_viewport`.
+fn tangkap_sebelum_guard(jembatan: Option<&JembatanMcp>, baris_json: &str) -> Option<Value> {
+    let req: Value = serde_json::from_str(baris_json).ok()?;
+    if req.get("method").and_then(|m| m.as_str())? != "tools/call" {
+        return None;
+    }
+    let params = req.get("params")?;
+    if params.get("name").and_then(|n| n.as_str())? != "capture_viewport" {
+        return None;
+    }
+    let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+    let id = req.get("id").cloned().unwrap_or(Value::Null);
+    Some(match jalankan_tangkapan_viewport(jembatan, &args) {
+        Ok(val) => json!({ "jsonrpc": "2.0", "id": id, "result": val }),
+        Err((kode, pesan)) => json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "error": { "code": kode, "message": pesan }
+        }),
+    })
 }
 
 /// Meneruskan satu permintaan ke GUI Animus yang sedang berjalan (MCP :7420).
@@ -492,12 +872,17 @@ pub fn jalankan_mcp_stdio(proyek_bersama: Arc<Mutex<ProyekAnimus>>) {
 }
 
 /// Menjalankan server MCP TCP latar belakang agar agen AI eksternal dapat terhubung ke UI yang sedang berjalan.
-pub fn mulai_listener_mcp_tcp(proyek_bersama: Arc<Mutex<ProyekAnimus>>, port: u16) {
+pub fn mulai_listener_mcp_tcp(
+    proyek_bersama: Arc<Mutex<ProyekAnimus>>,
+    port: u16,
+    jembatan: JembatanMcp,
+) {
     std::thread::spawn(move || {
         let alamat = format!("127.0.0.1:{}", port);
         if let Ok(listener) = TcpListener::bind(&alamat) {
             for aliran in listener.incoming().flatten() {
                 let proyek_klon = Arc::clone(&proyek_bersama);
+                let jembatan_klon = jembatan.clone();
                 std::thread::spawn(move || {
                     let reader = BufReader::new(&aliran);
                     let mut writer = &aliran;
@@ -505,9 +890,17 @@ pub fn mulai_listener_mcp_tcp(proyek_bersama: Arc<Mutex<ProyekAnimus>>, port: u1
                         if baris.trim().is_empty() {
                             continue;
                         }
-                        let respon = {
-                            let mut guard = proyek_klon.lock().unwrap();
-                            proses_permintaan_mcp(&mut guard, &baris)
+                        // Tangkapan layar ditangani sebelum guard proyek dikunci (anti-deadlock).
+                        let respon = match tangkap_sebelum_guard(Some(&jembatan_klon), &baris) {
+                            Some(hasil_tangkap) => hasil_tangkap,
+                            None => {
+                                let mut guard = proyek_klon.lock().unwrap();
+                                proses_permintaan_mcp_dengan_jembatan(
+                                    &mut guard,
+                                    &baris,
+                                    Some(&jembatan_klon),
+                                )
+                            }
                         };
                         if !respon.is_null() {
                             let _ = writeln!(writer, "{}", respon);
@@ -522,8 +915,11 @@ pub fn mulai_listener_mcp_tcp(proyek_bersama: Arc<Mutex<ProyekAnimus>>, port: u1
 
 #[cfg(test)]
 mod tests {
-    use super::proses_permintaan_mcp;
+    use super::{proses_permintaan_mcp, proses_permintaan_mcp_dengan_jembatan};
+    use crate::mcp::jembatan::JembatanMcp;
     use crate::model::{NodeHierarki, ProyekAnimus, TipeNode};
+    use crate::ui::viewport::StateViewport;
+    use serde_json::Value;
 
     fn proyek_uji() -> ProyekAnimus {
         let mut proyek = ProyekAnimus::baru("MCP Update Test");
@@ -608,5 +1004,120 @@ mod tests {
             .unwrap()
             .contains("Deleted"));
         assert!(!proyek.folder_character.cari_node("Model").is_some());
+    }
+
+    fn teks_json(respon: &Value) -> Value {
+        let teks = respon["result"]["content"][0]["text"]
+            .as_str()
+            .expect("respons MCP harus berisi teks JSON");
+        serde_json::from_str(teks).expect("teks respons harus JSON yang sah")
+    }
+
+    #[test]
+    fn uji_info_spasial_kanvas_json() {
+        let mut proyek = proyek_uji();
+        let respon = proses_permintaan_mcp(
+            &mut proyek,
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_canvas_info","arguments":{}}}"#,
+        );
+        let info = teks_json(&respon);
+        assert_eq!(info["canvas"]["width"], 1280);
+        assert_eq!(info["canvas"]["height"], 1024);
+        assert_eq!(info["canvas"]["world_bounds"]["min_x"], -640.0);
+        assert_eq!(info["canvas"]["world_bounds"]["max_x"], 640.0);
+        assert_eq!(info["canvas"]["world_bounds"]["min_y"], -512.0);
+        assert_eq!(info["canvas"]["world_bounds"]["max_y"], 512.0);
+        assert_eq!(info["canvas"]["pixel_origin"], "top-left");
+
+        // Tanpa GUI: camera tidak tersedia dan kursor kosong (bukan angka karangan).
+        assert_eq!(info["viewport"]["available"], false);
+        assert_eq!(info["cursor"]["in_viewport"], false);
+        assert_eq!(info["cursor"]["in_canvas"], false);
+        assert!(info["cursor"]["world"].is_null());
+        assert!(info["cursor"]["pixel"].is_null());
+
+        // Layer terlihat, bone & pin ikut dilaporkan sebagai array.
+        let layer = info["layers"].as_array().unwrap();
+        assert_eq!(layer.len(), 1, "hanya layer terlihat yang dilaporkan");
+        assert_eq!(layer[0]["id"], "Body");
+        assert_eq!(layer[0]["position"], serde_json::json!([0.0, 0.0]));
+        assert!(info["bones"].as_array().unwrap().is_empty());
+        assert!(info["spline_pins"].as_array().unwrap().is_empty());
+        assert!(info["warp_deformers"].as_array().unwrap().is_empty());
+
+        // `get_viewport_state` tanpa GUI juga jujur soal ketersediaannya.
+        let state = proses_permintaan_mcp(
+            &mut proyek,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_viewport_state","arguments":{}}}"#,
+        );
+        assert_eq!(teks_json(&state)["available"], false);
+    }
+
+    #[test]
+    fn uji_info_spasial_dengan_jembatan_gui() {
+        let mut proyek = proyek_uji();
+        let ctx = egui::Context::default();
+        let jembatan = JembatanMcp::baru(ctx.clone());
+        let mut state_vp = StateViewport::default();
+        state_vp.zoom = 0.23;
+        state_vp.rect_kerja_terakhir = egui::Rect::from_min_size(
+            egui::Pos2::new(200.0, 40.0),
+            egui::Vec2::new(900.0, 700.0),
+        );
+        state_vp.rect_kanvas_terakhir = egui::Rect::from_min_size(
+            egui::Pos2::new(250.0, 80.0),
+            egui::Vec2::new(294.4, 301.5),
+        );
+        state_vp.posisi_kursor_dunia = Some([124.5, -86.0]);
+        state_vp.posisi_kursor_piksel_kanvas = Some([764.5, 426.0]);
+        state_vp.kursor_di_dalam_kanvas = true;
+        jembatan.perbarui_info(&ctx, &state_vp, &proyek);
+
+        let respon = proses_permintaan_mcp_dengan_jembatan(
+            &mut proyek,
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_canvas_info","arguments":{}}}"#,
+            Some(&jembatan),
+        );
+        let info = teks_json(&respon);
+        assert_eq!(info["viewport"]["available"], true);
+        assert!((info["viewport"]["zoom"].as_f64().unwrap() - 0.23).abs() < 1e-6);
+        assert_eq!(info["viewport"]["canvas_fully_visible"], true);
+        assert_eq!(info["cursor"]["world"], serde_json::json!([124.5, -86.0]));
+        assert_eq!(info["cursor"]["pixel"], serde_json::json!([764.5, 426.0]));
+        assert_eq!(info["cursor"]["in_canvas"], true);
+        let uv = info["cursor"]["uv"].as_array().unwrap();
+        assert!((uv[0].as_f64().unwrap() - 764.5 / 1280.0).abs() < 1e-4);
+
+        let state = proses_permintaan_mcp_dengan_jembatan(
+            &mut proyek,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_viewport_state","arguments":{}}}"#,
+            Some(&jembatan),
+        );
+        let state = teks_json(&state);
+        assert_eq!(state["available"], true);
+        assert_eq!(state["lebar_kanvas"], 1280);
+        assert_eq!(state["kursor_dunia"], serde_json::json!([124.5, -86.0]));
+    }
+
+    #[test]
+    fn uji_capture_tanpa_gui_menolak_dengan_jelas() {
+        let mut proyek = proyek_uji();
+        let respon = proses_permintaan_mcp(
+            &mut proyek,
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"capture_viewport","arguments":{"mode":"canvas_only"}}}"#,
+        );
+        let pesan = respon["error"]["message"].as_str().unwrap();
+        assert!(pesan.contains("GUI"), "pesan harus menjelaskan butuh GUI: {pesan}");
+
+        // Mode tidak dikenal ditolak sebelum menyentuh GUI.
+        let salah = proses_permintaan_mcp(
+            &mut proyek,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"capture_viewport","arguments":{"mode":"thumbnail"}}}"#,
+        );
+        assert_eq!(salah["error"]["code"], -32602);
+        assert!(salah["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("canvas_only"));
     }
 }
