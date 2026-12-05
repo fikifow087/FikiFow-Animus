@@ -32,6 +32,42 @@ pub struct EntriLogKonsol {
     pub pesan: String,
 }
 
+/// Mode alat Viewport ToolBox (toolbar vertikal di pojok kiri atas kanvas).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModeToolBoxViewport {
+    /// Memindahkan, memutar, dan mengubah posisi/rotasi node terpilih.
+    UniversalTransformGizmo,
+    /// Edit vertex mesh (deformasi / edit topologi + UV).
+    VerticesGod,
+    /// Kontrol visual Spline Deformer (toggle visibilitas pin/kurva).
+    SplineGod,
+}
+
+impl ModeToolBoxViewport {
+    /// Label judul untuk tooltip ToolBox.
+    pub fn judul_tooltip(&self) -> &'static str {
+        match self {
+            Self::UniversalTransformGizmo => "ToolBox: Universal Transform Gizmo",
+            Self::VerticesGod => "ToolBox: Vertices God (E)",
+            Self::SplineGod => "ToolBox: Spline God",
+        }
+    }
+
+    /// Keterangan singkat fungsi untuk tooltip ToolBox.
+    pub fn deskripsi_tooltip(&self) -> &'static str {
+        match self {
+            Self::UniversalTransformGizmo => "Move, rotate, and transform the selected layer/deformer.",
+            Self::VerticesGod => "Click & Drag to deform mesh | Ctrl + Click & Drag to edit vertex position & UV without deforming the image.",
+            Self::SplineGod => "Show & control Spline Deformer.",
+        }
+    }
+
+    /// Teks tooltip gabungan (judul + deskripsi).
+    pub fn tooltip_lengkap(&self) -> String {
+        format!("{}\n{}", self.judul_tooltip(), self.deskripsi_tooltip())
+    }
+}
+
 /// State UI bersama antar panel (drag-and-drop, jendela mengambang, dll).
 #[derive(Debug, Clone)]
 pub struct StateAntarmuka {
@@ -73,9 +109,22 @@ pub struct StateAntarmuka {
     /// ID layer yang baru saja dipilih langsung dari Viewport (pixel picking).
     /// Dipakai panel Hierarchy sekali untuk auto-scroll (`scroll_to_me`) lalu dikosongkan.
     pub id_baru_dipilih_viewport: Option<String>,
+    /// Mode ToolBox Viewport yang sedang dipilih.
+    pub mode_toolbox_viewport: ModeToolBoxViewport,
     /// Universal Transform Gizmo di Viewport (posisi & rotasi node terpilih).
     /// Aktif secara bawaan; di-toggle lewat toolbar vertikal Viewport atau keybind.
     pub tampilkan_gizmo_transform: bool,
+    /// Tampilkan & kendalikan Spline Deformer (kurva/pin) di Viewport.
+    /// Saat OFF, deformasi mesh tetap berlaku tetapi gizmo spline disembunyikan.
+    pub tampilkan_spline_god: bool,
+    /// Indeks vertex yang sedang di-hover (mode Vertices God).
+    pub vertex_hover_mesh: Option<usize>,
+    /// Indeks vertex yang sedang di-drag (mode Vertices God).
+    pub vertex_drag_mesh: Option<usize>,
+    /// Drag Ctrl+Left Vertices God: edit posisi awal + UV tanpa mendeformasi gambar.
+    pub vertex_drag_edit_topologi: bool,
+    /// Snapshot posisi awal drag vertex (posisi_awal, posisi_saat_ini, uv) untuk hitung delta/UV.
+    pub vertex_drag_snapshot: Option<VertexDragSnapshot>,
     /// Parameter Auto Mesh Toolbox per layer untuk layer yang **belum** punya Mesh.
     /// Mesh yang sudah ada menyimpan parameternya sendiri di `DataMesh.parameter`.
     pub parameter_auto_mesh: HashMap<String, ParameterAutoMesh>,
@@ -83,6 +132,17 @@ pub struct StateAntarmuka {
     pub simetri_mesh_sumber: Option<String>,
     /// Pilihan dropdown Target Layer untuk fitur Symmetrical X Mesh di Inspector.
     pub simetri_mesh_target: Option<String>,
+}
+
+/// Snapshot kondisi vertex saat drag Vertices God dimulai.
+#[derive(Debug, Clone)]
+pub struct VertexDragSnapshot {
+    pub id_layer: String,
+    pub indeks_vertex: usize,
+    pub posisi_awal_vertex: [f32; 2],
+    pub posisi_saat_ini_vertex: [f32; 2],
+    pub uv_awal: [f32; 2],
+    pub pointer_dunia_awal: [f32; 2],
 }
 
 impl Default for StateAntarmuka {
@@ -120,7 +180,13 @@ impl Default for StateAntarmuka {
             keybind_modifier_sebelum: (false, false, false),
             parameter_auto_mesh: HashMap::new(),
             id_baru_dipilih_viewport: None,
+            mode_toolbox_viewport: ModeToolBoxViewport::UniversalTransformGizmo,
             tampilkan_gizmo_transform: true,
+            tampilkan_spline_god: true,
+            vertex_hover_mesh: None,
+            vertex_drag_mesh: None,
+            vertex_drag_edit_topologi: false,
+            vertex_drag_snapshot: None,
             simetri_mesh_sumber: None,
             simetri_mesh_target: None,
         }

@@ -292,6 +292,10 @@ pub enum AksiKeybind {
     MuatRig,
     /// Toggle Universal Transform Gizmo di Viewport.
     ToggleGizmoTransform,
+    /// Toggle mode Vertices God (deformasi/edit vertex mesh).
+    ToggleVerticesGod,
+    /// Toggle tampilan & kontrol Spline Deformer.
+    ToggleSplineGod,
     /// Membatalkan aksi terakhir (Undo).
     Undo,
     /// Mengulang aksi yang dibatalkan (Redo).
@@ -299,11 +303,13 @@ pub enum AksiKeybind {
 }
 
 impl AksiKeybind {
-    pub const SEMUA: [AksiKeybind; 6] = [
+    pub const SEMUA: [AksiKeybind; 8] = [
         AksiKeybind::SimpanRig,
         AksiKeybind::SimpanSebagai,
         AksiKeybind::MuatRig,
         AksiKeybind::ToggleGizmoTransform,
+        AksiKeybind::ToggleVerticesGod,
+        AksiKeybind::ToggleSplineGod,
         AksiKeybind::Undo,
         AksiKeybind::Redo,
     ];
@@ -315,6 +321,8 @@ impl AksiKeybind {
             AksiKeybind::SimpanSebagai => "Save As",
             AksiKeybind::MuatRig => "Load",
             AksiKeybind::ToggleGizmoTransform => "Transform Gizmo",
+            AksiKeybind::ToggleVerticesGod => "Vertices God",
+            AksiKeybind::ToggleSplineGod => "Spline God",
             AksiKeybind::Undo => "Undo",
             AksiKeybind::Redo => "Redo",
         }
@@ -425,6 +433,8 @@ pub struct PetaKeybind {
     pub simpan_sebagai: KeybindKombinasi,
     pub muat_rig: KeybindKombinasi,
     pub toggle_gizmo_transform: KeybindKombinasi,
+    pub toggle_vertices_god: KeybindKombinasi,
+    pub toggle_spline_god: KeybindKombinasi,
     pub undo: KeybindKombinasi,
     pub redo: KeybindKombinasi,
 }
@@ -436,6 +446,8 @@ impl Default for PetaKeybind {
             simpan_sebagai: KeybindKombinasi::default(),
             muat_rig: KeybindKombinasi::default(),
             toggle_gizmo_transform: KeybindKombinasi::baru(vec![TombolKeybind::Q]),
+            toggle_vertices_god: KeybindKombinasi::baru(vec![TombolKeybind::E]),
+            toggle_spline_god: KeybindKombinasi::baru(vec![TombolKeybind::R]),
             undo: KeybindKombinasi::baru(vec![TombolKeybind::Ctrl, TombolKeybind::Z]),
             redo: KeybindKombinasi::baru(vec![TombolKeybind::Ctrl, TombolKeybind::X]),
         }
@@ -449,6 +461,8 @@ impl PetaKeybind {
             AksiKeybind::SimpanSebagai => &self.simpan_sebagai,
             AksiKeybind::MuatRig => &self.muat_rig,
             AksiKeybind::ToggleGizmoTransform => &self.toggle_gizmo_transform,
+            AksiKeybind::ToggleVerticesGod => &self.toggle_vertices_god,
+            AksiKeybind::ToggleSplineGod => &self.toggle_spline_god,
             AksiKeybind::Undo => &self.undo,
             AksiKeybind::Redo => &self.redo,
         }
@@ -460,6 +474,8 @@ impl PetaKeybind {
             AksiKeybind::SimpanSebagai => &mut self.simpan_sebagai,
             AksiKeybind::MuatRig => &mut self.muat_rig,
             AksiKeybind::ToggleGizmoTransform => &mut self.toggle_gizmo_transform,
+            AksiKeybind::ToggleVerticesGod => &mut self.toggle_vertices_god,
+            AksiKeybind::ToggleSplineGod => &mut self.toggle_spline_god,
             AksiKeybind::Undo => &mut self.undo,
             AksiKeybind::Redo => &mut self.redo,
         }

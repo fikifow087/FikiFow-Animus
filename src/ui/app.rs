@@ -283,6 +283,36 @@ impl AplikasiAnimus {
             .cocok(&ditahan, &baru)
         {
             self.state_ui.tampilkan_gizmo_transform = !self.state_ui.tampilkan_gizmo_transform;
+            if self.state_ui.tampilkan_gizmo_transform {
+                self.state_ui.mode_toolbox_viewport = crate::ui::ModeToolBoxViewport::UniversalTransformGizmo;
+            }
+            self.state_ui.vertex_drag_mesh = None;
+            self.state_ui.vertex_hover_mesh = None;
+            self.state_ui.vertex_drag_snapshot = None;
+        } else if self
+            .pengaturan
+            .keybinds
+            .toggle_vertices_god
+            .cocok(&ditahan, &baru)
+        {
+            if self.state_ui.mode_toolbox_viewport == crate::ui::ModeToolBoxViewport::VerticesGod {
+                self.state_ui.mode_toolbox_viewport = crate::ui::ModeToolBoxViewport::UniversalTransformGizmo;
+                self.state_ui.tampilkan_gizmo_transform = true;
+            } else {
+                self.state_ui.mode_toolbox_viewport = crate::ui::ModeToolBoxViewport::VerticesGod;
+                self.state_ui.tampilkan_gizmo_transform = false;
+                self.state_vp.drag_gizmo = None;
+            }
+            self.state_ui.vertex_drag_mesh = None;
+            self.state_ui.vertex_hover_mesh = None;
+            self.state_ui.vertex_drag_snapshot = None;
+        } else if self
+            .pengaturan
+            .keybinds
+            .toggle_spline_god
+            .cocok(&ditahan, &baru)
+        {
+            self.state_ui.tampilkan_spline_god = !self.state_ui.tampilkan_spline_god;
         }
     }
 }

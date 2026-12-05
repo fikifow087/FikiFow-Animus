@@ -9,7 +9,7 @@ use crate::ui::gl_renderer::{
     DataTeksturGlUpload, PerintahGambarLayerGl, RendererKanvasGl, VertexKanvasGl,
 };
 use crate::ui::wgpu_renderer::CallbackKanvasWgpu;
-use crate::ui::{AlatViewport, StateAntarmuka};
+use crate::ui::{AlatViewport, ModeToolBoxViewport, StateAntarmuka};
 use egui::{Color32, Pos2, Rect, Sense, Stroke, Vec2};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -333,6 +333,43 @@ pub fn gambar_viewport(
         }
     }
 
+    // Vertices God: update drag vertex (deformasi biasa / edit topologi+UV).
+    if primary_down && state_ui.mode_toolbox_viewport == ModeToolBoxViewport::VerticesGod {
+        if let (Some(snap), Some(pos_ptr)) = (state_ui.vertex_drag_snapshot.clone(), pointer_pos) {
+            if let Some(node) = proyek.folder_character.cari_node(&snap.id_layer).cloned() {
+                let lokal_awal = crate::model::pemilihan::dunia_ke_lokal(&node, snap.pointer_dunia_awal);
+                let lokal_sekarang =
+                    crate::model::pemilihan::dunia_ke_lokal(&node, state_vp.layar_ke_dunia(pusat_vp, pos_ptr));
+                let delta = [lokal_sekarang[0] - lokal_awal[0], lokal_sekarang[1] - lokal_awal[1]];
+                if let Some(mesh) = proyek.peta_mesh.get_mut(&snap.id_layer) {
+                    if let Some(v) = mesh.daftar_vertex.get_mut(snap.indeks_vertex) {
+                        v.posisi_saat_ini = [
+                            snap.posisi_saat_ini_vertex[0] + delta[0],
+                            snap.posisi_saat_ini_vertex[1] + delta[1],
+                        ];
+                        if state_ui.vertex_drag_edit_topologi {
+                            v.posisi_awal = [
+                                snap.posisi_awal_vertex[0] + delta[0],
+                                snap.posisi_awal_vertex[1] + delta[1],
+                            ];
+                            if let Some(gbr) = node.data_gambar.as_ref() {
+                                let lebar = (gbr.lebar as f32).max(1.0);
+                                let tinggi = (gbr.tinggi as f32).max(1.0);
+                                // Samakan dengan formula UV meshing (`uv_lokal`): posisi lokal
+                                // berpusat di 0, jadi tambah 0.5 sebelum di-clamp 0..=1.
+                                v.uv = [
+                                    ((v.posisi_awal[0] / lebar) + 0.5).clamp(0.0, 1.0),
+                                    ((v.posisi_awal[1] / tinggi) + 0.5).clamp(0.0, 1.0),
+                                ];
+                            }
+                        }
+                        state_ui.belum_disimpan = true;
+                    }
+                }
+            }
+        }
+    }
+
     // Ctrl + Left Drag pada pin spline (mode `Spline Pin`): pindahkan pin tanpa
     // mendeformasi mesh. `posisi_awal` & `posisi_saat_ini` digeser bersama-sama,
     // jadi kurva awal & kurva saat ini tetap identik.
@@ -340,6 +377,7 @@ pub fn gambar_viewport(
         state_vp.pin_reposisi_baru_selesai = state_vp.drag_reposisi_pin.take().is_some();
     } else if primary_pressed
         && ctrl_aktif
+        && state_ui.tampilkan_spline_god
         && state_ui.alat_aktif == AlatViewport::SplinePin
         && respon_vp.hovered()
         && state_vp.drag_gizmo.is_none()
@@ -819,8 +857,13 @@ pub fn gambar_viewport(
                 }
             }
 
-            // Visualisasi titik vertex / Weight Paint
-            if terpilih || state_ui.alat_aktif == AlatViewport::WeightPaint {
+            // Visualisasi titik vertex / Weight Paint.
+            // Vertices God: handle vertex digambar oleh overlay khusus (dengan hover/drag).
+            let tampilkan_titik_vertex = state_ui.alat_aktif == AlatViewport::WeightPaint
+                || (terpilih && state_ui.mode_toolbox_viewport == ModeToolBoxViewport::VerticesGod);
+            if tampilkan_titik_vertex
+                && state_ui.mode_toolbox_viewport != ModeToolBoxViewport::VerticesGod
+            {
                 for v in &mesh.daftar_vertex {
                     let p_layar = hitung_posisi_vertex(v.posisi_saat_ini);
                     let bobot_maks = v.bobot_tulang.values().copied().fold(0.0f32, f32::max);
@@ -878,6 +921,67 @@ pub fn gambar_viewport(
         state_vp.semua_tekstur_siap = false;
     }
 
+    // Vertices God overlay: titik vertex layer terpilih + hover highlight.
+    if state_ui.mode_toolbox_viewport == ModeToolBoxViewport::VerticesGod {
+        if let Some(id_layer) =
+            layer_target_vertices_god(proyek, state_vp, pusat_vp, pointer_pos)
+        {
+            if let (Some(node), Some(mesh)) = (
+                proyek.folder_character.cari_node(&id_layer).cloned(),
+                proyek.peta_mesh.get(&id_layer),
+            ) {
+                let spline_opt = proyek.cari_spline_efektif_layer(&id_layer).cloned();
+                let warp_opt = proyek
+                    .daftar_warp_deformer
+                    .iter()
+                    .find(|w| w.daftar_layer_terikat.contains(&id_layer))
+                    .cloned();
+                let spline_siap = spline_opt.as_ref().and_then(|s| s.siapkan_deformasi());
+                let hitung = |v_pos: [f32; 2]| -> Pos2 {
+                    let mut p = posisi_lokal_ke_dunia(&node, v_pos);
+                    if let Some(siap) = spline_siap.as_ref() {
+                        p = siap.deformasi(p);
+                    } else if let Some(sp) = spline_opt.as_ref() {
+                        p = sp.deformasi_titik_spline(p);
+                    }
+                    if let Some(wd) = warp_opt.as_ref() {
+                        p = wd.deformasi_titik(p);
+                    }
+                    state_vp.dunia_ke_layar(pusat_vp, p)
+                };
+                // Hover detection (saat tidak sedang drag).
+                if !primary_down {
+                    let mut kandidat: Option<(usize, f32)> = None;
+                    if let Some(pos_ptr) = respon_vp.hover_pos().or(pointer_pos) {
+                        for (idx, v) in mesh.daftar_vertex.iter().enumerate() {
+                            let jarak = pos_ptr.distance(hitung(v.posisi_saat_ini));
+                            if jarak <= 12.0 && kandidat.map_or(true, |(_, j)| jarak < j) {
+                                kandidat = Some((idx, jarak));
+                            }
+                        }
+                    }
+                    state_ui.vertex_hover_mesh = kandidat.map(|(i, _)| i);
+                }
+                for (idx, v) in mesh.daftar_vertex.iter().enumerate() {
+                    let p = hitung(v.posisi_saat_ini);
+                    let hover = state_ui.vertex_hover_mesh == Some(idx);
+                    let drag = state_ui.vertex_drag_mesh == Some(idx);
+                    let (radius, warna_isi, warna_tepi) = if drag {
+                        (6.5, Color32::from_rgb(255, 210, 80), Color32::WHITE)
+                    } else if hover {
+                        (5.8, Color32::from_rgb(120, 220, 255), Color32::WHITE)
+                    } else {
+                        (4.0, Color32::from_rgb(255, 255, 255), Color32::from_rgb(30, 30, 30))
+                    };
+                    painter_kerja.circle_filled(p, radius, warna_isi);
+                    painter_kerja.circle_stroke(p, radius, Stroke::new(1.0, warna_tepi));
+                }
+            }
+        }
+    } else if !primary_down {
+        state_ui.vertex_hover_mesh = None;
+    }
+
     // Garis bantu sumbu tengah digambar di atas seluruh layer PSD agar tidak tertutup
     if pengaturan.tampilkan_sumbu_tengah {
         let pusat_kanvas = state_vp.dunia_ke_layar(pusat_vp, [0.0, 0.0]);
@@ -922,7 +1026,7 @@ pub fn gambar_viewport(
                     }
                 }
             }
-        } else if state_ui.alat_aktif == AlatViewport::SplinePin {
+        } else if state_ui.alat_aktif == AlatViewport::SplinePin && state_ui.tampilkan_spline_god {
             // Klik kanan selalu menambah pin; klik kiri hanya di area kosong (bukan di
             // atas pin yang sudah ada) dan bukan bagian dari drag pin.
             let klik_kanan = respon_vp.clicked_by(egui::PointerButton::Secondary);
@@ -966,10 +1070,73 @@ pub fn gambar_viewport(
     // Input pointer sudah dibaca di awal frame (dipakai juga oleh Universal Transform Gizmo).
     let hover_pos_vp = respon_vp.hover_pos();
 
+    let mode_vertices_god = state_ui.mode_toolbox_viewport == ModeToolBoxViewport::VerticesGod;
+
     if !primary_down {
         state_vp.titik_warp_sedang_diseret = None;
         state_vp.pin_spline_sedang_diseret = None;
         state_vp.bone_sedang_diseret = None;
+        state_ui.vertex_drag_mesh = None;
+        state_ui.vertex_drag_snapshot = None;
+        state_ui.vertex_drag_edit_topologi = false;
+    } else if primary_pressed
+        && mode_vertices_god
+        && respon_vp.hovered()
+        && state_vp.drag_gizmo.is_none()
+    {
+        // Vertices God: hit-test vertex pada layer mesh target (terpilih atau
+        // layer mesh terdekat dari kursor).
+        state_ui.vertex_hover_mesh = None;
+        if let Some(pos_ptr) = pointer_pos {
+            if let Some(id_layer) =
+                layer_target_vertices_god(proyek, state_vp, pusat_vp, pointer_pos)
+            {
+                if let Some(mesh) = proyek.peta_mesh.get(&id_layer).cloned() {
+                    // Hitung posisi layar tiap vertex (pakai transform node + deformasi aktif).
+                    if let Some(node) = proyek.folder_character.cari_node(&id_layer).cloned() {
+                        let spline_opt = proyek.cari_spline_efektif_layer(&id_layer).cloned();
+                        let warp_opt = proyek
+                            .daftar_warp_deformer
+                            .iter()
+                            .find(|w| w.daftar_layer_terikat.contains(&id_layer))
+                            .cloned();
+                        let spline_siap = spline_opt.as_ref().and_then(|s| s.siapkan_deformasi());
+                        let mut kandidat: Option<(usize, f32)> = None;
+                        for (idx, v) in mesh.daftar_vertex.iter().enumerate() {
+                            let mut p = posisi_lokal_ke_dunia(&node, v.posisi_saat_ini);
+                            if let Some(siap) = spline_siap.as_ref() {
+                                p = siap.deformasi(p);
+                            } else if let Some(sp) = spline_opt.as_ref() {
+                                p = sp.deformasi_titik_spline(p);
+                            }
+                            if let Some(wd) = warp_opt.as_ref() {
+                                p = wd.deformasi_titik(p);
+                            }
+                            let jarak = pos_ptr.distance(state_vp.dunia_ke_layar(pusat_vp, p));
+                            if jarak <= 12.0 && kandidat.map_or(true, |(_, j)| jarak < j) {
+                                kandidat = Some((idx, jarak));
+                            }
+                        }
+                        if let Some((idx, _)) = kandidat {
+                            let v = &mesh.daftar_vertex[idx];
+                            riwayat.catat_undo_sebelum_aksi(&*proyek, "edit vertex");
+                            // Layer mesh yang di-grab langsung menjadi layer aktif.
+                            proyek.id_terpilih = Some(id_layer.clone());
+                            state_ui.vertex_drag_mesh = Some(idx);
+                            state_ui.vertex_drag_edit_topologi = ctrl_aktif;
+                            state_ui.vertex_drag_snapshot = Some(crate::ui::VertexDragSnapshot {
+                                id_layer: id_layer.clone(),
+                                indeks_vertex: idx,
+                                posisi_awal_vertex: v.posisi_awal,
+                                posisi_saat_ini_vertex: v.posisi_saat_ini,
+                                uv_awal: v.uv,
+                                pointer_dunia_awal: state_vp.layar_ke_dunia(pusat_vp, pos_ptr),
+                            });
+                        }
+                    }
+                }
+            }
+        }
     } else if primary_pressed
         && respon_vp.hovered()
         && matches!(
@@ -978,6 +1145,7 @@ pub fn gambar_viewport(
         )
         && state_vp.drag_gizmo.is_none()
         && state_vp.drag_reposisi_pin.is_none()
+        && !mode_vertices_god
     {
         if let Some(pos_ptr) = pointer_pos {
             let radius_klik = 18.0f32;
@@ -999,14 +1167,16 @@ pub fn gambar_viewport(
                 state_vp.titik_warp_sedang_diseret = Some((id_wd, idx));
             } else {
                 let mut kandidat_spline: Option<(String, usize, f32)> = None;
-                for spline in &proyek.daftar_spline_deformer {
-                    for (i, pin) in spline.daftar_pin.iter().enumerate() {
-                        let jarak =
-                            pos_ptr.distance(state_vp.dunia_ke_layar(pusat_vp, pin.posisi_saat_ini));
-                        if jarak < radius_klik
-                            && kandidat_spline.as_ref().map_or(true, |k| jarak < k.2)
-                        {
-                            kandidat_spline = Some((spline.id_layer_mesh.clone(), i, jarak));
+                if state_ui.tampilkan_spline_god {
+                    for spline in &proyek.daftar_spline_deformer {
+                        for (i, pin) in spline.daftar_pin.iter().enumerate() {
+                            let jarak = pos_ptr
+                                .distance(state_vp.dunia_ke_layar(pusat_vp, pin.posisi_saat_ini));
+                            if jarak < radius_klik
+                                && kandidat_spline.as_ref().map_or(true, |k| jarak < k.2)
+                            {
+                                kandidat_spline = Some((spline.id_layer_mesh.clone(), i, jarak));
+                            }
                         }
                     }
                 }
@@ -1102,8 +1272,9 @@ pub fn gambar_viewport(
     }
 
     // Gambar & interaksi Spline Mesh Deformer (kurva Catmull-Rom mulus)
-    let id_terpilih_spline = proyek.id_terpilih.clone();
-    for spline in &mut proyek.daftar_spline_deformer {
+    if state_ui.tampilkan_spline_god {
+        let id_terpilih_spline = proyek.id_terpilih.clone();
+        for spline in &mut proyek.daftar_spline_deformer {
         let jumlah_pin = spline.daftar_pin.len();
 
         // 1) Update posisi pin sesuai drag yang sedang berjalan.
@@ -1232,6 +1403,7 @@ pub fn gambar_viewport(
                 );
             }
         }
+        }
     }
 
     // Gambar & interaksi Bone System (FK & IK)
@@ -1352,55 +1524,146 @@ pub fn gambar_viewport(
             }
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 ui.vertical(|ui| {
-                    let aktif = state_ui.tampilkan_gizmo_transform;
-                    let latar = if aktif {
-                        ui.visuals().selection.bg_fill
-                    } else {
-                        ui.visuals().widgets.inactive.weak_bg_fill
-                    };
-                    let warna_ikon = if aktif {
-                        warna_ikon_kontras(latar)
-                    } else {
-                        ui.visuals().widgets.inactive.fg_stroke.color
-                    };
-                    let ringkasan = pengaturan.keybinds.toggle_gizmo_transform.ringkasan();
-                    let tooltip = if ringkasan.is_empty() {
-                        "Toggle Universal Transform Gizmo".to_string()
-                    } else {
-                        format!("Toggle Universal Transform Gizmo ({})", ringkasan)
+                    let ringkasan_gizmo = pengaturan.keybinds.toggle_gizmo_transform.ringkasan();
+                    let ringkasan_vertices = pengaturan.keybinds.toggle_vertices_god.ringkasan();
+                    let ringkasan_spline = pengaturan.keybinds.toggle_spline_god.ringkasan();
+
+                    let tombol_toolbox = |ui: &mut egui::Ui,
+                                          aktif: bool,
+                                          tooltip: String,
+                                          gambar_ikon: &dyn Fn(&egui::Painter, Pos2, Color32)| {
+                        let latar = if aktif {
+                            ui.visuals().selection.bg_fill
+                        } else {
+                            ui.visuals().widgets.inactive.weak_bg_fill
+                        };
+                        let warna_ikon = if aktif {
+                            warna_ikon_kontras(latar)
+                        } else {
+                            ui.visuals().widgets.inactive.fg_stroke.color
+                        };
+                        let tombol = egui::Button::new("")
+                            .fill(latar)
+                            .min_size(Vec2::splat(28.0))
+                            .stroke(Stroke::new(
+                                1.0_f32,
+                                ui.visuals().widgets.noninteractive.bg_stroke.color,
+                            ));
+                        let respon = ui.add(tombol).on_hover_text(tooltip);
+                        gambar_ikon(ui.painter(), respon.rect.center(), warna_ikon);
+                        respon
                     };
 
-                    let tombol = egui::Button::new("")
-                        .fill(latar)
-                        .min_size(Vec2::splat(28.0))
-                        .stroke(Stroke::new(
-                            1.0_f32,
-                            ui.visuals().widgets.noninteractive.bg_stroke.color,
-                        ));
-                    let respon = ui.add(tombol).on_hover_text(tooltip);
-                    if respon.clicked() {
-                        state_ui.tampilkan_gizmo_transform = !state_ui.tampilkan_gizmo_transform;
+                    // 1) Universal Transform Gizmo
+                    let aktif_gizmo = state_ui.tampilkan_gizmo_transform
+                        && state_ui.mode_toolbox_viewport == ModeToolBoxViewport::UniversalTransformGizmo;
+                    let tooltip_gizmo = if ringkasan_gizmo.is_empty() {
+                        ModeToolBoxViewport::UniversalTransformGizmo.tooltip_lengkap()
+                    } else {
+                        format!(
+                            "ToolBox: Universal Transform Gizmo ({})\n{}",
+                            ringkasan_gizmo,
+                            ModeToolBoxViewport::UniversalTransformGizmo.deskripsi_tooltip()
+                        )
+                    };
+                    let respon_gizmo = tombol_toolbox(ui, aktif_gizmo, tooltip_gizmo, &|p, pusat, warna| {
+                        let s = Stroke::new(1.2_f32, warna);
+                        p.circle_stroke(pusat, 7.5, s);
+                        p.line_segment(
+                            [Pos2::new(pusat.x - 12.0, pusat.y), Pos2::new(pusat.x + 12.0, pusat.y)],
+                            s,
+                        );
+                        p.line_segment(
+                            [Pos2::new(pusat.x, pusat.y - 12.0), Pos2::new(pusat.x, pusat.y + 12.0)],
+                            s,
+                        );
+                    });
+                    if respon_gizmo.clicked() {
+                        let akan_aktif = !(state_ui.tampilkan_gizmo_transform
+                            && state_ui.mode_toolbox_viewport == ModeToolBoxViewport::UniversalTransformGizmo);
+                        state_ui.tampilkan_gizmo_transform = akan_aktif;
+                        state_ui.mode_toolbox_viewport = ModeToolBoxViewport::UniversalTransformGizmo;
+                        if akan_aktif {
+                            state_ui.vertex_drag_mesh = None;
+                            state_ui.vertex_hover_mesh = None;
+                            state_ui.vertex_drag_snapshot = None;
+                        }
                     }
 
-                    // Ikon gizmo: panah silang + cincin rotasi, digambar tajam lewat painter.
-                    let pusat_ikon = respon.rect.center();
-                    let painter_ikon = ui.painter();
-                    let tebal_ikon = Stroke::new(1.2_f32, warna_ikon);
-                    painter_ikon.circle_stroke(pusat_ikon, 7.5, tebal_ikon);
-                    painter_ikon.line_segment(
-                        [
-                            Pos2::new(pusat_ikon.x - 12.0, pusat_ikon.y),
-                            Pos2::new(pusat_ikon.x + 12.0, pusat_ikon.y),
-                        ],
-                        tebal_ikon,
-                    );
-                    painter_ikon.line_segment(
-                        [
-                            Pos2::new(pusat_ikon.x, pusat_ikon.y - 12.0),
-                            Pos2::new(pusat_ikon.x, pusat_ikon.y + 12.0),
-                        ],
-                        tebal_ikon,
-                    );
+                    // 2) Vertices God
+                    let aktif_vertices = state_ui.mode_toolbox_viewport == ModeToolBoxViewport::VerticesGod;
+                    let tooltip_vertices = if ringkasan_vertices.is_empty() {
+                        ModeToolBoxViewport::VerticesGod.tooltip_lengkap()
+                    } else {
+                        format!(
+                            "ToolBox: Vertices God ({})\n{}",
+                            ringkasan_vertices,
+                            ModeToolBoxViewport::VerticesGod.deskripsi_tooltip()
+                        )
+                    };
+                    let respon_vertices = tombol_toolbox(ui, aktif_vertices, tooltip_vertices, &|p, pusat, warna| {
+                        let s = Stroke::new(1.1_f32, warna);
+                        // Segitiga wireframe + titik vertex
+                        let a = Pos2::new(pusat.x, pusat.y - 9.0);
+                        let b = Pos2::new(pusat.x - 9.0, pusat.y + 7.0);
+                        let c = Pos2::new(pusat.x + 9.0, pusat.y + 7.0);
+                        p.line_segment([a, b], s);
+                        p.line_segment([b, c], s);
+                        p.line_segment([c, a], s);
+                        for pt in [a, b, c, Pos2::new(pusat.x, pusat.y + 1.0)] {
+                            p.circle_filled(pt, 1.8, warna);
+                        }
+                    });
+                    if respon_vertices.clicked() {
+                        if state_ui.mode_toolbox_viewport == ModeToolBoxViewport::VerticesGod {
+                            state_ui.mode_toolbox_viewport = ModeToolBoxViewport::UniversalTransformGizmo;
+                            state_ui.tampilkan_gizmo_transform = true;
+                        } else {
+                            state_ui.mode_toolbox_viewport = ModeToolBoxViewport::VerticesGod;
+                            state_ui.tampilkan_gizmo_transform = false;
+                            state_vp.drag_gizmo = None;
+                        }
+                        state_ui.vertex_drag_mesh = None;
+                        state_ui.vertex_hover_mesh = None;
+                        state_ui.vertex_drag_snapshot = None;
+                    }
+
+                    // 3) Spline God
+                    let aktif_spline = state_ui.tampilkan_spline_god;
+                    let tooltip_spline = if ringkasan_spline.is_empty() {
+                        ModeToolBoxViewport::SplineGod.tooltip_lengkap()
+                    } else {
+                        format!(
+                            "ToolBox: Spline God ({})\n{}",
+                            ringkasan_spline,
+                            ModeToolBoxViewport::SplineGod.deskripsi_tooltip()
+                        )
+                    };
+                    let respon_spline = tombol_toolbox(ui, aktif_spline, tooltip_spline, &|p, pusat, warna| {
+                        let s = Stroke::new(1.3_f32, warna);
+                        // Kurva spline sederhana dengan 3 pin
+                        let p0 = Pos2::new(pusat.x - 10.0, pusat.y + 6.0);
+                        let p1 = Pos2::new(pusat.x - 2.0, pusat.y - 7.0);
+                        let p2 = Pos2::new(pusat.x + 10.0, pusat.y + 2.0);
+                        let sampel = 12;
+                        let mut prev = p0;
+                        for i in 1..=sampel {
+                            let t = i as f32 / sampel as f32;
+                            // Quadratic bezier visual
+                            let x = (1.0 - t) * (1.0 - t) * p0.x + 2.0 * (1.0 - t) * t * p1.x + t * t * p2.x;
+                            let y = (1.0 - t) * (1.0 - t) * p0.y + 2.0 * (1.0 - t) * t * p1.y + t * t * p2.y;
+                            let cur = Pos2::new(x, y);
+                            p.line_segment([prev, cur], s);
+                            prev = cur;
+                        }
+                        for pt in [p0, p1, p2] {
+                            p.circle_filled(pt, 2.0, warna);
+                            p.circle_stroke(pt, 2.0, Stroke::new(0.8, warna));
+                        }
+                    });
+                    if respon_spline.clicked() {
+                        state_ui.tampilkan_spline_god = !state_ui.tampilkan_spline_god;
+                    }
                 });
             });
         });
@@ -1516,6 +1779,99 @@ fn gambar_hud_koordinat(
 
 fn state_ui_terpilih(proyek: &ProyekAnimus, id: &str) -> bool {
     proyek.id_terpilih.as_deref() == Some(id)
+}
+
+/// Daftar ID Raster Layer yang terlihat (urutan render) dan punya Mesh.
+/// `root` membatasi pencarian ke subtree grup tertentu (mis. grup terpilih).
+fn layer_mesh_terlihat_dari(proyek: &ProyekAnimus, root: Option<&str>) -> Vec<String> {
+    fn kumpul(node: &NodeHierarki, proyek: &ProyekAnimus, hasil: &mut Vec<String>) {
+        if !node.terlihat {
+            return;
+        }
+        if node.tipe == TipeNode::RasterLayer && proyek.peta_mesh.contains_key(&node.id_unik) {
+            hasil.push(node.id_unik.clone());
+        }
+        for anak in &node.daftar_anak {
+            kumpul(anak, proyek, hasil);
+        }
+    }
+    let mut hasil = Vec::new();
+    match root {
+        Some(id) => {
+            if let Some(node) = proyek.folder_character.cari_node(id) {
+                kumpul(node, proyek, &mut hasil);
+            }
+        }
+        None => kumpul(&proyek.folder_character, proyek, &mut hasil),
+    }
+    hasil
+}
+
+/// Menentukan layer target untuk mode Vertices God.
+///
+/// Urutan prioritas: layer terpilih bila punya Mesh → layer mesh terdekat dari
+/// kursor (seperti Live2D, memudahkan memilih layer yang terlihat) → layer mesh
+/// pertama yang terlihat. Fallback ini penting karena item yang dipilih di
+/// Hierarchy bisa berupa Group/FolderRoot yang tidak punya Mesh sendiri.
+fn layer_target_vertices_god(
+    proyek: &ProyekAnimus,
+    state_vp: &StateViewport,
+    pusat_vp: Pos2,
+    pos_ptr: Option<Pos2>,
+) -> Option<String> {
+    if let Some(id) = proyek.id_terpilih.as_ref() {
+        if proyek.peta_mesh.contains_key(id) {
+            return Some(id.clone());
+        }
+    }
+
+    // Bila yang dipilih adalah Group/FolderRoot, utamakan layer mesh di subtree-nya.
+    let mut daftar = proyek
+        .id_terpilih
+        .as_deref()
+        .map(|id| layer_mesh_terlihat_dari(proyek, Some(id)))
+        .unwrap_or_default();
+    if daftar.is_empty() {
+        daftar = layer_mesh_terlihat_dari(proyek, None);
+    }
+
+    if let Some(pos) = pos_ptr {
+        let mut terbaik: Option<(String, f32)> = None;
+        for id in &daftar {
+            let Some(mesh) = proyek.peta_mesh.get(id) else {
+                continue;
+            };
+            let Some(node) = proyek.folder_character.cari_node(id) else {
+                continue;
+            };
+            let spline_opt = proyek.cari_spline_efektif_layer(id);
+            let warp_opt = proyek
+                .daftar_warp_deformer
+                .iter()
+                .find(|w| w.daftar_layer_terikat.contains(id));
+            let spline_siap = spline_opt.and_then(|s| s.siapkan_deformasi());
+            for v in &mesh.daftar_vertex {
+                let mut p = posisi_lokal_ke_dunia(node, v.posisi_saat_ini);
+                if let Some(siap) = spline_siap.as_ref() {
+                    p = siap.deformasi(p);
+                } else if let Some(sp) = spline_opt {
+                    p = sp.deformasi_titik_spline(p);
+                }
+                if let Some(wd) = warp_opt {
+                    p = wd.deformasi_titik(p);
+                }
+                let jarak = pos.distance(state_vp.dunia_ke_layar(pusat_vp, p));
+                if jarak <= 20.0 && terbaik.as_ref().map_or(true, |t| jarak < t.1) {
+                    terbaik = Some((id.clone(), jarak));
+                }
+            }
+        }
+        if let Some((id, _)) = terbaik {
+            return Some(id);
+        }
+    }
+
+    daftar.into_iter().next()
 }
 
 /// Node terpilih yang bisa dipindah/diputar lewat Universal Transform Gizmo.
@@ -2013,5 +2369,208 @@ mod tests {
         // Pan menggeser seluruh ruler tanpa mengubah skala.
         let x0_pan = dokumen_ke_layar(pusat, pan + 40.0, zoom, setengah, 0.0);
         assert!((x0_pan - x0 - 40.0).abs() < 1e-3);
+    }
+
+    /// Regresi: bila yang dipilih di Hierarchy adalah Group (tanpa Mesh),
+    /// Vertices God harus memakai layer mesh di dalam grup tersebut.
+    #[test]
+    fn uji_vertices_god_target_fallback_grup() {
+        use crate::model::DataMesh;
+
+        let mut proyek = ProyekAnimus::baru("Fallback Test");
+        let mut grup = NodeHierarki::buat_node_baru("Grup Rambut".to_string(), TipeNode::Group);
+        grup.daftar_anak.push(NodeHierarki::buat_node_baru(
+            "Rambut Depan".to_string(),
+            TipeNode::RasterLayer,
+        ));
+        grup.daftar_anak.push(NodeHierarki::buat_node_baru(
+            "Rambut Belakang".to_string(),
+            TipeNode::RasterLayer,
+        ));
+        proyek.folder_character.daftar_anak.push(grup);
+
+        for id in ["Rambut Depan", "Rambut Belakang"] {
+            proyek.peta_mesh.insert(
+                id.to_string(),
+                DataMesh {
+                    id_layer: id.to_string(),
+                    lebar_layer: 10.0,
+                    tinggi_layer: 10.0,
+                    parameter: Default::default(),
+                    daftar_vertex: Vec::new(),
+                    daftar_segitiga: Vec::new(),
+                    spline_mesh_linker_ke: None,
+                },
+            );
+        }
+        proyek.id_terpilih = Some("Grup Rambut".to_string());
+
+        let state_vp = StateViewport::default();
+        let target = layer_target_vertices_god(&proyek, &state_vp, Pos2::ZERO, None);
+        assert_eq!(
+            target.as_deref(),
+            Some("Rambut Depan"),
+            "grup terpilih harus diarahkan ke layer mesh pertama di subtree-nya"
+        );
+    }
+
+    /// Regresi: mode Vertices God harus bisa men-drag vertex mesh layer terpilih.
+    #[test]
+    fn uji_vertices_god_drag_mendeformasi_vertex() {
+        use crate::model::{DataMesh, SegitigaMesh, VertexMesh};
+
+        let mut proyek = ProyekAnimus::baru("Vertex Test");
+        let node = NodeHierarki::buat_node_baru("Layer Uji".to_string(), TipeNode::RasterLayer);
+        proyek.folder_character.daftar_anak.push(node);
+
+        let vertex = |pos: [f32; 2]| VertexMesh {
+            posisi_awal: pos,
+            posisi_saat_ini: pos,
+            uv: [0.5, 0.5],
+            adalah_outline: false,
+            adalah_batas_siluet: false,
+            bobot_tulang: HashMap::new(),
+        };
+        proyek.peta_mesh.insert(
+            "Layer Uji".to_string(),
+            DataMesh {
+                id_layer: "Layer Uji".to_string(),
+                lebar_layer: 100.0,
+                tinggi_layer: 100.0,
+                parameter: Default::default(),
+                daftar_vertex: vec![
+                    vertex([0.0, 0.0]),
+                    vertex([50.0, 0.0]),
+                    vertex([0.0, 50.0]),
+                ],
+                daftar_segitiga: vec![SegitigaMesh { indeks: [0, 1, 2] }],
+                spline_mesh_linker_ke: None,
+            },
+        );
+        proyek.id_terpilih = Some("Layer Uji".to_string());
+
+        let mut state_ui = StateAntarmuka::default();
+        state_ui.mode_toolbox_viewport = ModeToolBoxViewport::VerticesGod;
+        state_ui.tampilkan_gizmo_transform = false;
+        let mut state_vp = StateViewport::default();
+        let mut pengaturan = PengaturanAplikasi::default();
+        let tema = KonfigurasiTema::tema_dark_bawaan();
+        let mut riwayat = RiwayatAksi::default();
+        let ctx = egui::Context::default();
+        let layar = Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 800.0));
+
+        // Frame 1: tata letak awal (tanpa input) untuk mengetahui posisi kanvas.
+        let mut input = egui::RawInput {
+            screen_rect: Some(layar),
+            ..Default::default()
+        };
+        input.time = Some(0.0);
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                gambar_viewport(
+                    ui,
+                    ctx,
+                    &mut proyek,
+                    &mut state_vp,
+                    &mut state_ui,
+                    &tema,
+                    &mut pengaturan,
+                    &mut riwayat,
+                );
+            });
+        });
+
+        // Vertex [0,0] dunia (posisi node default 0,0, pan 0) = titik tengah area kerja.
+        let target = state_vp.rect_kerja_terakhir.center();
+
+        // Frame 2: arahkan kursor ke vertex dulu (egui memakai interaksi frame
+        // sebelumnya untuk menentukan hover).
+        let mut input = egui::RawInput {
+            screen_rect: Some(layar),
+            ..Default::default()
+        };
+        input.time = Some(0.1);
+        input.events = vec![egui::Event::PointerMoved(target)];
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                gambar_viewport(
+                    ui,
+                    ctx,
+                    &mut proyek,
+                    &mut state_vp,
+                    &mut state_ui,
+                    &tema,
+                    &mut pengaturan,
+                    &mut riwayat,
+                );
+            });
+        });
+
+        // Frame 3: tekan tepat di atas vertex.
+        let mut input = egui::RawInput {
+            screen_rect: Some(layar),
+            ..Default::default()
+        };
+        input.time = Some(0.15);
+        input.events = vec![egui::Event::PointerButton {
+            pos: target,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Default::default(),
+        }];
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                gambar_viewport(
+                    ui,
+                    ctx,
+                    &mut proyek,
+                    &mut state_vp,
+                    &mut state_ui,
+                    &tema,
+                    &mut pengaturan,
+                    &mut riwayat,
+                );
+            });
+        });
+        assert_eq!(
+            state_ui.vertex_drag_mesh,
+            Some(0),
+            "klik di atas vertex harus memulai drag vertex"
+        );
+
+        // Frame 4: geser pointer 40 px ke kanan sambil tombol ditahan.
+        let tujuan = target + Vec2::new(40.0, 0.0);
+        let mut input = egui::RawInput {
+            screen_rect: Some(layar),
+            ..Default::default()
+        };
+        input.time = Some(0.2);
+        input.events = vec![egui::Event::PointerMoved(tujuan)];
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                gambar_viewport(
+                    ui,
+                    ctx,
+                    &mut proyek,
+                    &mut state_vp,
+                    &mut state_ui,
+                    &tema,
+                    &mut pengaturan,
+                    &mut riwayat,
+                );
+            });
+        });
+
+        let v = &proyek.peta_mesh["Layer Uji"].daftar_vertex[0];
+        assert!(
+            v.posisi_saat_ini[0] > 10.0,
+            "vertex harus ikut bergeser saat drag (sekarang {:?})",
+            v.posisi_saat_ini
+        );
+        assert_eq!(
+            v.posisi_awal,
+            [0.0, 0.0],
+            "drag deformasi biasa tidak boleh mengubah posisi_awal"
+        );
     }
 }
