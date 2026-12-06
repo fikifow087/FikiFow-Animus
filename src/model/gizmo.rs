@@ -21,6 +21,51 @@ pub const TOLERANSI_SUMBU: f32 = 7.0;
 /// Toleransi klik cincin rotasi.
 pub const TOLERANSI_CINCIN: f32 = 8.0;
 
+/// Pengaturan snapping Universal Transform Gizmo (`Snap (Tab)` di toolbar Viewport).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SnapGizmo {
+    pub aktif: bool,
+    /// Kelipatan snap posisi dalam piksel layar (default 5 px).
+    pub pixel: f32,
+    /// Kelipatan snap rotasi dalam derajat (default 5°).
+    pub derajat: f32,
+}
+
+impl Default for SnapGizmo {
+    fn default() -> Self {
+        Self {
+            aktif: false,
+            pixel: 5.0,
+            derajat: 5.0,
+        }
+    }
+}
+
+impl SnapGizmo {
+    /// Snapping nonaktif (dipakai saat `Snap (Tab)` mati).
+    pub fn mati() -> Self {
+        Self::default()
+    }
+
+    /// Membulatkan `nilai` ke kelipatan `langkah` (langkah <= 0 = tanpa snap).
+    pub fn snap_nilai(&self, nilai: f32, langkah: f32) -> f32 {
+        if !self.aktif || langkah <= 0.0 || !nilai.is_finite() {
+            return nilai;
+        }
+        (nilai / langkah).round() * langkah
+    }
+
+    /// Snap untuk posisi, memakai kelipatan `pixel`.
+    pub fn snap_posisi(&self, nilai: f32) -> f32 {
+        self.snap_nilai(nilai, self.pixel)
+    }
+
+    /// Snap untuk sudut derajat, memakai kelipatan `derajat`.
+    pub fn snap_rotasi(&self, derajat: f32) -> f32 {
+        normalisasi_sudut_derajat(self.snap_nilai(derajat, self.derajat))
+    }
+}
+
 /// Bagian gizmo yang sedang diseret.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModeDragGizmo {
@@ -143,11 +188,19 @@ pub fn normalisasi_sudut_derajat(derajat: f32) -> f32 {
     d
 }
 
-/// Menerapkan drag gizmo pada transformasi node.
+/// Selisih sudut (derajat) antara posisi kursor sekarang dan saat drag dimulai.
+/// Dipakai bersama oleh rotasi node dan rotasi bone (Fake / True Rotation).
+pub fn delta_rotasi_derajat(drag: &DragGizmo, titik_sekarang: [f32; 2]) -> f32 {
+    let sudut_sekarang = sudut_terhadap(drag.posisi_awal, titik_sekarang);
+    (sudut_sekarang - drag.sudut_mulai_rad).to_degrees()
+}
+
+/// Menerapkan drag gizmo pada transformasi node, mengikuti pengaturan snapping.
 pub fn terapkan_drag_gizmo(
     transformasi: &mut Transformasi2D,
     drag: &DragGizmo,
     titik_sekarang: [f32; 2],
+    snap: SnapGizmo,
 ) {
     let delta = [
         titik_sekarang[0] - drag.titik_mulai_dunia[0],
@@ -155,22 +208,26 @@ pub fn terapkan_drag_gizmo(
     ];
     match drag.mode {
         ModeDragGizmo::GeserX => {
-            transformasi.posisi = [drag.posisi_awal[0] + delta[0], drag.posisi_awal[1]];
+            transformasi.posisi = [
+                snap.snap_posisi(drag.posisi_awal[0] + delta[0]),
+                drag.posisi_awal[1],
+            ];
         }
         ModeDragGizmo::GeserY => {
-            transformasi.posisi = [drag.posisi_awal[0], drag.posisi_awal[1] + delta[1]];
+            transformasi.posisi = [
+                drag.posisi_awal[0],
+                snap.snap_posisi(drag.posisi_awal[1] + delta[1]),
+            ];
         }
         ModeDragGizmo::GeserBebasXY => {
             transformasi.posisi = [
-                drag.posisi_awal[0] + delta[0],
-                drag.posisi_awal[1] + delta[1],
+                snap.snap_posisi(drag.posisi_awal[0] + delta[0]),
+                snap.snap_posisi(drag.posisi_awal[1] + delta[1]),
             ];
         }
         ModeDragGizmo::PutarRotasi => {
-            let sudut_sekarang = sudut_terhadap(drag.posisi_awal, titik_sekarang);
-            let delta_derajat = (sudut_sekarang - drag.sudut_mulai_rad).to_degrees();
-            transformasi.rotasi_derajat =
-                normalisasi_sudut_derajat(drag.rotasi_awal_derajat + delta_derajat);
+            let derajat = drag.rotasi_awal_derajat + delta_rotasi_derajat(drag, titik_sekarang);
+            transformasi.rotasi_derajat = snap.snap_rotasi(derajat);
         }
     }
 }
@@ -212,7 +269,7 @@ mod tests {
             ModeDragGizmo::GeserX,
             titik_mulai,
         );
-        terapkan_drag_gizmo(&mut node.transformasi, &drag_x, [130.0, 90.0]);
+        terapkan_drag_gizmo(&mut node.transformasi, &drag_x, [130.0, 90.0], SnapGizmo::mati());
         assert_eq!(
             node.transformasi.posisi,
             [130.0, 50.0],
@@ -226,7 +283,7 @@ mod tests {
             ModeDragGizmo::GeserY,
             titik_mulai,
         );
-        terapkan_drag_gizmo(&mut node.transformasi, &drag_y, [10.0, 80.0]);
+        terapkan_drag_gizmo(&mut node.transformasi, &drag_y, [10.0, 80.0], SnapGizmo::mati());
         assert_eq!(
             node.transformasi.posisi,
             [100.0, 80.0],
@@ -240,7 +297,7 @@ mod tests {
             ModeDragGizmo::GeserBebasXY,
             titik_mulai,
         );
-        terapkan_drag_gizmo(&mut node.transformasi, &drag_bebas, [120.0, 20.0]);
+        terapkan_drag_gizmo(&mut node.transformasi, &drag_bebas, [120.0, 20.0], SnapGizmo::mati());
         assert_eq!(node.transformasi.posisi, [120.0, 20.0]);
     }
 
@@ -256,11 +313,11 @@ mod tests {
         );
 
         // Belum bergerak: rotasi tidak boleh berubah (tidak snap ke 0).
-        terapkan_drag_gizmo(&mut node.transformasi, &drag, titik_mulai);
+        terapkan_drag_gizmo(&mut node.transformasi, &drag, titik_mulai, SnapGizmo::mati());
         assert!((node.transformasi.rotasi_derajat - 15.0).abs() < 1e-4);
 
         // Kursor lurus ke bawah pusat (koordinat layar) → +90°.
-        terapkan_drag_gizmo(&mut node.transformasi, &drag, [100.0, 150.0]);
+        terapkan_drag_gizmo(&mut node.transformasi, &drag, [100.0, 150.0], SnapGizmo::mati());
         assert!(
             (node.transformasi.rotasi_derajat - 105.0).abs() < 1e-4,
             "rotasi awal 15° + putaran 90° = 105°, dapat {}",
@@ -268,12 +325,57 @@ mod tests {
         );
 
         // Putaran > 180° dinormalkan ke rentang (-180, 180].
-        terapkan_drag_gizmo(&mut node.transformasi, &drag, [0.0, 50.0]);
+        terapkan_drag_gizmo(&mut node.transformasi, &drag, [0.0, 50.0], SnapGizmo::mati());
         assert!(
             (node.transformasi.rotasi_derajat + 165.0).abs() < 1e-4,
             "15° - 180° = -165°, dapat {}",
             node.transformasi.rotasi_derajat
         );
+    }
+
+    #[test]
+    fn uji_snapping_gizmo_kelipatan_5px_dan_5_derajat() {
+        let snap = SnapGizmo {
+            aktif: true,
+            pixel: 5.0,
+            derajat: 5.0,
+        };
+        let mut node = node_uji([100.0, 50.0], 0.0);
+        let drag_bebas = DragGizmo::baru(
+            node.id_unik.clone(),
+            &node.transformasi,
+            ModeDragGizmo::GeserBebasXY,
+            [100.0, 50.0],
+        );
+        // Delta (12.4, -7.6) → dibulatkan ke (10, -10).
+        terapkan_drag_gizmo(&mut node.transformasi, &drag_bebas, [112.4, 42.4], snap);
+        assert_eq!(node.transformasi.posisi, [110.0, 40.0]);
+
+        // Rotasi: 12° → 10°, 17° → 15°.
+        for (masukan, harapan) in [(12.0_f32, 10.0_f32), (17.0, 15.0)] {
+            let mut node = node_uji([0.0, 0.0], 0.0);
+            let drag = DragGizmo::baru(
+                node.id_unik.clone(),
+                &node.transformasi,
+                ModeDragGizmo::PutarRotasi,
+                [100.0, 0.0],
+            );
+            let rad = masukan.to_radians();
+            let titik = [100.0 * rad.cos(), 100.0 * rad.sin()];
+            terapkan_drag_gizmo(&mut node.transformasi, &drag, titik, snap);
+            assert!(
+                (node.transformasi.rotasi_derajat - harapan).abs() < 1e-4,
+                "rotasi {}° harus snap ke {}°, dapat {}",
+                masukan,
+                harapan,
+                node.transformasi.rotasi_derajat
+            );
+        }
+
+        // Snap nonaktif: nilai dibiarkan apa adanya.
+        let mati = SnapGizmo::mati();
+        assert_eq!(mati.snap_posisi(112.4), 112.4);
+        assert!((snap.snap_rotasi(12.0) - 10.0).abs() < 1e-4);
     }
 
     #[test]

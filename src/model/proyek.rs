@@ -1,6 +1,7 @@
 use crate::model::{
-    buat_id_otomatis, DataBone, DataDopesheet, DataMesh, DataSplineDeformer, DataWarpDeformer,
-    JenisAutoPrefix, KategoriRoot, NodeHierarki, PinSpline, TipeNode,
+    buat_id_otomatis, normalisasi_sudut_derajat, validasi_nama_unik, DataBone, DataDopesheet,
+    DataMesh, DataSplineDeformer, DataWarpDeformer, JenisAutoPrefix, KategoriRoot, NodeHierarki,
+    PinSpline, TipeNode,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
@@ -144,9 +145,11 @@ impl ProyekAnimus {
 
         for bone in &self.daftar_bone {
             bone.id_unik.hash(&mut hasher);
+            bone.id_bone_induk.hash(&mut hasher);
             hash_titik(&mut hasher, &bone.posisi_pangkal);
             hash_f32(&mut hasher, bone.panjang);
             hash_f32(&mut hasher, bone.rotasi_lokal_derajat);
+            hash_f32(&mut hasher, bone.rotasi_palsu_derajat);
             hash_titik(&mut hasher, &bone.target_ik.posisi_target);
             for layer in &bone.daftar_layer_terikat {
                 layer.hash(&mut hasher);
@@ -250,6 +253,160 @@ impl ProyekAnimus {
         id_bone
     }
 
+    /// Mendaftarkan `DataBone` + node `Bone` di Hierarchy (dipakai Bone God &
+    /// Create Empty Bone). Node langsung dipilih & folder Bone dibuka.
+    fn daftarkan_bone(
+        &mut self,
+        id_bone: String,
+        posisi_pangkal: [f32; 2],
+        panjang: f32,
+        rotasi_palsu_derajat: f32,
+    ) -> String {
+        self.folder_bone
+            .daftar_anak
+            .push(NodeHierarki::buat_node_baru(
+                id_bone.clone(),
+                TipeNode::Bone,
+            ));
+        self.folder_bone.terbuka_di_ui = true;
+
+        let mut bone = DataBone::baru(id_bone.clone(), posisi_pangkal, panjang, 0.0);
+        bone.rotasi_palsu_derajat = normalisasi_sudut_derajat(rotasi_palsu_derajat);
+        bone.rotasi_palsu_awal_derajat = bone.rotasi_palsu_derajat;
+        self.daftar_bone.push(bone);
+        self.id_terpilih = Some(id_bone.clone());
+        id_bone
+    }
+
+    /// Bone God: membuat bone baru di posisi dunia hasil klik/drag Viewport.
+    ///
+    /// `panjang == 0.0` menghasilkan **Point Bone**; panjang > 0 menghasilkan
+    /// **Long Bone** yang arah visualnya mengikuti tarikan (`rotasi_palsu_derajat`).
+    pub fn buat_bone_god(
+        &mut self,
+        posisi_pangkal: [f32; 2],
+        panjang: f32,
+        rotasi_palsu_derajat: f32,
+    ) -> String {
+        let id_terpakai = self.kumpulkan_semua_id();
+        let mut nomor = 1;
+        let id_bone = loop {
+            let kandidat = format!("B - Bone {}", nomor);
+            if !id_terpakai.contains(&kandidat) {
+                break kandidat;
+            }
+            nomor += 1;
+        };
+        let id_bone = self.daftarkan_bone(id_bone, posisi_pangkal, panjang, rotasi_palsu_derajat);
+        self.id_terpilih = Some(id_bone.clone());
+        id_bone
+    }
+
+    /// Context menu Folder `Bone` → `Create Empty Bone`.
+    ///
+    /// Bone mandiri di pusat kanvas `[0, 0]` tanpa layer terikat. Nama pertama
+    /// `B - Empty`, berikutnya `B - Empty (1)`, `B - Empty (2)`, dst.
+    pub fn buat_bone_kosong(&mut self) -> String {
+        let id_terpakai = self.kumpulkan_semua_id();
+        let dasar = "B - Empty";
+        let id_bone = if !id_terpakai.contains(dasar) {
+            dasar.to_string()
+        } else {
+            let mut nomor = 1;
+            loop {
+                let kandidat = format!("{} ({})", dasar, nomor);
+                if !id_terpakai.contains(&kandidat) {
+                    break kandidat;
+                }
+                nomor += 1;
+            }
+        };
+        let id_bone = self.daftarkan_bone(id_bone, [0.0, 0.0], 0.0, 0.0);
+        self.id_terpilih = Some(id_bone.clone());
+        id_bone
+    }
+
+    /// Rename Bone dengan keseluruhan ID sudah final (mis. `B - Hair Front`).
+    ///
+    /// Memperbarui node Hierarchy, `daftar_bone`, referensi `id_bone_induk` child,
+    /// key `bobot_tulang` di semua Mesh, track Dopesheet, dan `id_terpilih`.
+    pub fn ganti_nama_bone(&mut self, id_lama: &str, id_baru: &str) -> Result<(), String> {
+        if id_lama == id_baru {
+            return Ok(());
+        }
+        if !self.daftar_bone.iter().any(|b| b.id_unik == id_lama) {
+            return Err(format!("'{}' is not a Bone", id_lama));
+        }
+        let id_terpakai = self.kumpulkan_semua_id();
+        if !validasi_nama_unik(id_baru, &id_terpakai) {
+            return Err(format!("'{}' is already used or empty", id_baru));
+        }
+
+        if let Some(node) = self.folder_bone.cari_node_mut(id_lama) {
+            node.id_unik = id_baru.to_string();
+        }
+        for bone in &mut self.daftar_bone {
+            if bone.id_unik == id_lama {
+                bone.id_unik = id_baru.to_string();
+            }
+            if bone.id_bone_induk.as_deref() == Some(id_lama) {
+                bone.id_bone_induk = Some(id_baru.to_string());
+            }
+        }
+        for mesh in self.peta_mesh.values_mut() {
+            for vertex in &mut mesh.daftar_vertex {
+                if let Some(bobot) = vertex.bobot_tulang.remove(id_lama) {
+                    vertex.bobot_tulang.insert(id_baru.to_string(), bobot);
+                }
+            }
+        }
+        for track in &mut self.dopesheet.daftar_track {
+            if track.id_target == id_lama {
+                track.id_target = id_baru.to_string();
+            }
+        }
+        if self.id_terpilih.as_deref() == Some(id_lama) {
+            self.id_terpilih = Some(id_baru.to_string());
+        }
+        Ok(())
+    }
+
+    /// Menyelaraskan `DataBone::id_bone_induk` dengan struktur tree `folder_bone`.
+    ///
+    /// Dipanggil setelah drag-and-drop Hierarchy: bone yang berada di dalam
+    /// subtree Bone lain otomatis menjadi child-nya, dan bone di level root
+    /// folder mendapat `None`.
+    pub fn sinkronkan_induk_bone(&mut self) {
+        fn jelajah(
+            node: &NodeHierarki,
+            induk_bone: Option<&str>,
+            hasil: &mut Vec<(String, Option<String>)>,
+        ) {
+            for anak in &node.daftar_anak {
+                if anak.tipe == TipeNode::Bone {
+                    hasil.push((
+                        anak.id_unik.clone(),
+                        induk_bone.map(|s| s.to_string()),
+                    ));
+                }
+                let induk_baru = if anak.tipe == TipeNode::Bone {
+                    Some(anak.id_unik.as_str())
+                } else {
+                    induk_bone
+                };
+                jelajah(anak, induk_baru, hasil);
+            }
+        }
+
+        let mut pemetaan: Vec<(String, Option<String>)> = Vec::new();
+        jelajah(&self.folder_bone, None, &mut pemetaan);
+        for (id, induk) in pemetaan {
+            if let Some(bone) = self.daftar_bone.iter_mut().find(|b| b.id_unik == id) {
+                bone.id_bone_induk = induk;
+            }
+        }
+    }
+
     /// Membuat Warp Deformer baru untuk layer target tertentu dengan Auto-Prefix `WD - <Nama>`.
     pub fn tambah_warp_deformer_untuk_layer(
         &mut self,
@@ -298,6 +455,8 @@ impl ProyekAnimus {
             self.folder_character = daftar_root[0].clone();
             self.folder_bone = daftar_root[1].clone();
             self.folder_warp_deformer = daftar_root[2].clone();
+            // Parent-child Bone mengikuti struktur tree setelah reorder.
+            self.sinkronkan_induk_bone();
         }
         berubah
     }
@@ -796,6 +955,73 @@ mod tests {
             .unwrap()
             .opasitas_persen = 42.0;
         assert_ne!(sidik_awal, proyek.sidik_keadaan(), "edit harus menandai dirty");
+    }
+
+    #[test]
+    fn uji_bone_god_point_long_dan_create_empty_bone() {
+        let mut proyek = ProyekAnimus::baru("Bone God");
+
+        let point = proyek.buat_bone_god([10.0, 20.0], 0.0, 0.0);
+        assert_eq!(point, "B - Bone 1");
+        assert_eq!(proyek.daftar_bone[0].panjang, 0.0);
+        assert_eq!(proyek.id_terpilih.as_deref(), Some("B - Bone 1"));
+
+        let long = proyek.buat_bone_god([0.0, 0.0], 60.0, -45.0);
+        assert_eq!(long, "B - Bone 2");
+        assert!((proyek.daftar_bone[1].panjang - 60.0).abs() < 1e-4);
+        assert!((proyek.daftar_bone[1].rotasi_palsu_derajat + 45.0).abs() < 1e-4);
+        assert!((proyek.daftar_bone[1].rotasi_lokal_derajat).abs() < 1e-4);
+        // Node Hierarchy ikut dibuat di folder Bone.
+        assert!(proyek.folder_bone.cari_node("B - Bone 2").is_some());
+
+        assert_eq!(proyek.buat_bone_kosong(), "B - Empty");
+        assert_eq!(proyek.buat_bone_kosong(), "B - Empty (1)");
+        assert_eq!(proyek.buat_bone_kosong(), "B - Empty (2)");
+        // Bone kosong berdiri di pusat kanvas & Point Bone.
+        let kosong = proyek
+            .daftar_bone
+            .iter()
+            .find(|b| b.id_unik == "B - Empty (2)")
+            .unwrap();
+        assert_eq!(kosong.posisi_pangkal, [0.0, 0.0]);
+        assert_eq!(kosong.panjang, 0.0);
+    }
+
+    #[test]
+    fn uji_rename_bone_prefix_dan_referensi_child() {
+        let mut proyek = ProyekAnimus::baru("Rename Bone");
+        let induk = proyek.buat_bone_god([0.0, 0.0], 100.0, 0.0);
+        let anak = proyek.buat_bone_god([0.0, 0.0], 50.0, 0.0);
+        // Simulasikan drag Bone 2 ke dalam Bone 1 di Hierarchy.
+        assert!(proyek.pindahkan_node_hierarki(
+            &anak,
+            &induk,
+            crate::model::PosisiDropHierarki::KeDalamFolder
+        ));
+        assert_eq!(
+            proyek.daftar_bone[1].id_bone_induk.as_deref(),
+            Some(induk.as_str()),
+            "drag ke dalam Bone harus menyinkronkan id_bone_induk"
+        );
+
+        // Pilih induk agar rename juga menguji pembaruan `id_terpilih`.
+        proyek.id_terpilih = Some(induk.clone());
+        proyek
+            .ganti_nama_bone(&induk, "B - Hair Front")
+            .expect("rename harus berhasil");
+
+        assert!(proyek.folder_bone.cari_node("B - Hair Front").is_some());
+        assert!(proyek.folder_bone.cari_node(&induk).is_none());
+        assert_eq!(
+            proyek.daftar_bone[1].id_bone_induk.as_deref(),
+            Some("B - Hair Front")
+        );
+        assert_eq!(proyek.id_terpilih.as_deref(), Some("B - Hair Front"));
+
+        // Nama yang sudah dipakai bone lain ditolak.
+        assert!(proyek.ganti_nama_bone(&anak, "B - Hair Front").is_err());
+        // Nama kosong ditolak.
+        assert!(proyek.ganti_nama_bone(&anak, "").is_err());
     }
 
     #[test]

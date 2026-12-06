@@ -1,8 +1,10 @@
 use crate::model::{
-    dunia_ke_piksel_kanvas, hitung_bobot_vertex, hitung_fk_rantai, hitung_ik_dua_tulang,
-    mode_di_titik, pilih_layer_di_titik, posisi_lokal_ke_dunia, terapkan_drag_gizmo,
-    titik_di_dalam_kanvas, DragGizmo, GeometriGizmo, ModeDragGizmo, ModeKinematika, NodeHierarki,
-    ProyekAnimus, RiwayatAksi, TipeNode,
+    arah_bone_derajat, dunia_ke_piksel_kanvas, hitung_bobot_vertex, hitung_fk_rantai,
+    hitung_ik_dua_tulang,
+    mode_di_titik, pilih_layer_di_titik, posisi_lokal_ke_dunia, sudut_terhadap,
+    terapkan_drag_gizmo, titik_di_dalam_kanvas, DragGizmo, GeometriGizmo, ModeDragGizmo,
+    ModeKinematika, NodeHierarki, ProyekAnimus, RiwayatAksi, SnapGizmo, TipeNode,
+    PANJANG_BONE_MAKS,
 };
 use crate::preferensi::{JenisTema, KonfigurasiTema, PengaturanAplikasi, PenyaringTampilan};
 use crate::ui::gl_renderer::{
@@ -28,6 +30,23 @@ pub struct DragReposisiPin {
     /// Titik dunia kursor saat drag dimulai (acuan perhitungan delta).
     pub titik_tekan: [f32; 2],
 }
+
+/// Drag rotasi Bone lewat cincin Universal Transform Gizmo (mode Bone God).
+///
+/// `palsu == true` (Alt ditahan) mengedit Fake Rotation; selain itu True Rotation.
+#[derive(Clone)]
+pub struct DragRotasiBone {
+    pub id_bone: String,
+    pub rotasi_true_awal: f32,
+    pub rotasi_palsu_awal: f32,
+    /// Titik pangkal bone di dunia (pusat hitung sudut).
+    pub pusat_dunia: [f32; 2],
+    pub sudut_mulai_rad: f32,
+    pub palsu: bool,
+}
+
+/// Jarak geser minimum (px layar) agar klik Bone God menjadi Long Bone.
+const AMBANG_DRAG_BONE_GOD: f32 = 4.0;
 
 /// State kamera Viewport (pan & zoom).
 #[derive(Clone)]
@@ -71,6 +90,14 @@ pub struct StateViewport {
     pub rect_kanvas_terakhir: Rect,
     /// Overlay mengambang disembunyikan sementara saat MCP meminta tangkapan canvas-only.
     pub sembunyikan_overlay_mcp: bool,
+    /// Drag rotasi Bone (cincin UTG) yang sedang berjalan.
+    pub drag_rotasi_bone: Option<DragRotasiBone>,
+    /// Titik dunia awal drag Bone God (`None` = tidak ada drag).
+    pub bone_god_mulai: Option<[f32; 2]>,
+    /// Posisi layar klik awal Bone God (untuk ambang 4 px klik vs drag).
+    pub bone_god_layar_mulai: Option<[f32; 2]>,
+    /// Titik dunia kursor terakhir selama drag Bone God (pratinjau visual).
+    pub bone_god_pratinjau: Option<[f32; 2]>,
 }
 
 impl Default for StateViewport {
@@ -100,7 +127,20 @@ impl Default for StateViewport {
             rect_kerja_terakhir: Rect::ZERO,
             rect_kanvas_terakhir: Rect::ZERO,
             sembunyikan_overlay_mcp: false,
+            drag_rotasi_bone: None,
+            bone_god_mulai: None,
+            bone_god_layar_mulai: None,
+            bone_god_pratinjau: None,
         }
+    }
+}
+
+/// Pengaturan snapping aktif dari state UI.
+fn snap_gizmo(state_ui: &StateAntarmuka) -> SnapGizmo {
+    SnapGizmo {
+        aktif: state_ui.snapping_aktif,
+        pixel: state_ui.snap_pixel,
+        derajat: state_ui.snap_derajat,
     }
 }
 
@@ -290,8 +330,13 @@ pub fn gambar_viewport(
     });
     // Ctrl (Windows/Linux) atau Command (macOS) untuk reposisi pin tanpa deformasi.
     let ctrl_aktif = ctx.input(|i| i.modifiers.ctrl || i.modifiers.command);
+    // Alt pada cincin rotasi Bone God mengedit Fake Rotation (bukan True Rotation).
+    let alt_aktif = ctx.input(|i| i.modifiers.alt);
+    let snap = snap_gizmo(state_ui);
+    let izinkan_bone_gizmo =
+        state_ui.mode_toolbox_viewport == ModeToolBoxViewport::BoneGod;
     let info_gizmo = if state_ui.tampilkan_gizmo_transform {
-        info_gizmo_terpilih(proyek, state_vp, pusat_vp)
+        info_gizmo_terpilih(proyek, state_vp, pusat_vp, izinkan_bone_gizmo)
     } else {
         None
     };
@@ -302,16 +347,51 @@ pub fn gambar_viewport(
     }
     if !primary_down {
         state_vp.drag_gizmo = None;
+        state_vp.drag_rotasi_bone = None;
     } else if primary_pressed {
         // Handle gizmo diprioritaskan sebelum hit-test Warp/Spline/Bone & pixel picking.
         state_vp.drag_gizmo = None;
         if respon_vp.hovered() {
             if let (Some(info), Some(pos_ptr)) = (info_gizmo.as_ref(), pointer_pos) {
                 if let Some(mode) = mode_di_titik(&info.geometri(), [pos_ptr.x, pos_ptr.y]) {
-                    // Satu langkah Undo untuk seluruh drag gizmo.
-                    riwayat.catat_undo_sebelum_aksi(&*proyek, "transform");
                     let titik_dunia = state_vp.layar_ke_dunia(pusat_vp, pos_ptr);
-                    if let Some(node) = proyek.folder_character.cari_node(&info.id_node) {
+                    if info.adalah_bone {
+                        // Cincin rotasi Bone: Alt = Fake Rotation, tanpa Alt = True Rotation.
+                        if mode == ModeDragGizmo::PutarRotasi {
+                            let awal = proyek
+                                .daftar_bone
+                                .iter()
+                                .find(|b| b.id_unik == info.id_node)
+                                .map(|b| (b.rotasi_lokal_derajat, b.rotasi_palsu_derajat));
+                            if let Some((rotasi_true_awal, rotasi_palsu_awal)) = awal {
+                                // Satu langkah Undo untuk seluruh drag rotasi bone.
+                                riwayat.catat_undo_sebelum_aksi(&*proyek, "rotate bone");
+                                state_vp.drag_rotasi_bone = Some(DragRotasiBone {
+                                    id_bone: info.id_node.clone(),
+                                    rotasi_true_awal,
+                                    rotasi_palsu_awal,
+                                    pusat_dunia: [
+                                        (info.pusat_layar.x - pusat_vp.x - state_vp.pan.x)
+                                            / state_vp.zoom.max(0.01),
+                                        (info.pusat_layar.y - pusat_vp.y - state_vp.pan.y)
+                                            / state_vp.zoom.max(0.01),
+                                    ],
+                                    sudut_mulai_rad: sudut_terhadap(
+                                        [
+                                            (info.pusat_layar.x - pusat_vp.x - state_vp.pan.x)
+                                                / state_vp.zoom.max(0.01),
+                                            (info.pusat_layar.y - pusat_vp.y - state_vp.pan.y)
+                                                / state_vp.zoom.max(0.01),
+                                        ],
+                                        titik_dunia,
+                                    ),
+                                    palsu: alt_aktif,
+                                });
+                            }
+                        }
+                    } else if let Some(node) = proyek.folder_character.cari_node(&info.id_node) {
+                        // Satu langkah Undo untuk seluruh drag gizmo.
+                        riwayat.catat_undo_sebelum_aksi(&*proyek, "transform");
                         state_vp.drag_gizmo = Some(DragGizmo::baru(
                             info.id_node.clone(),
                             &node.transformasi,
@@ -328,8 +408,97 @@ pub fn gambar_viewport(
         if let (Some(drag), Some(pos_ptr)) = (state_vp.drag_gizmo.clone(), pointer_pos) {
             let titik_dunia = state_vp.layar_ke_dunia(pusat_vp, pos_ptr);
             if let Some(node) = proyek.folder_character.cari_node_mut(&drag.id_node) {
-                terapkan_drag_gizmo(&mut node.transformasi, &drag, titik_dunia);
+                terapkan_drag_gizmo(&mut node.transformasi, &drag, titik_dunia, snap);
             }
+        }
+        if let (Some(drag), Some(pos_ptr)) = (state_vp.drag_rotasi_bone.clone(), pointer_pos) {
+            let titik_dunia = state_vp.layar_ke_dunia(pusat_vp, pos_ptr);
+            let delta = (sudut_terhadap(drag.pusat_dunia, titik_dunia)
+                - drag.sudut_mulai_rad)
+                .to_degrees();
+            if let Some(bone) = proyek
+                .daftar_bone
+                .iter_mut()
+                .find(|b| b.id_unik == drag.id_bone)
+            {
+                if drag.palsu {
+                    bone.rotasi_palsu_derajat = snap.snap_rotasi(drag.rotasi_palsu_awal + delta);
+                } else {
+                    bone.rotasi_lokal_derajat = snap.snap_rotasi(drag.rotasi_true_awal + delta);
+                }
+                state_ui.belum_disimpan = true;
+            }
+        }
+    }
+
+    // === Bone God: klik = Point Bone, klik & drag = Long Bone ===
+    let mode_bone_god = state_ui.mode_toolbox_viewport == ModeToolBoxViewport::BoneGod;
+    if mode_bone_god {
+        if primary_pressed
+            && respon_vp.hovered()
+            && state_vp.drag_gizmo.is_none()
+            && state_vp.drag_rotasi_bone.is_none()
+        {
+            // Jangan mulai membuat bone saat klik mengenai handle Universal Transform Gizmo.
+            let kena_gizmo = match (info_gizmo.as_ref(), pointer_pos) {
+                (Some(info), Some(p)) => {
+                    mode_di_titik(&info.geometri(), [p.x, p.y]).is_some()
+                }
+                _ => false,
+            };
+            if !kena_gizmo {
+                if let Some(p) = pointer_pos {
+                    let dunia = state_vp.layar_ke_dunia(pusat_vp, p);
+                    state_vp.bone_god_mulai = Some(dunia);
+                    state_vp.bone_god_layar_mulai = Some([p.x, p.y]);
+                    state_vp.bone_god_pratinjau = Some(dunia);
+                }
+            }
+        }
+        if primary_down {
+            if let (true, Some(p)) = (state_vp.bone_god_mulai.is_some(), pointer_pos) {
+                state_vp.bone_god_pratinjau = Some(state_vp.layar_ke_dunia(pusat_vp, p));
+            }
+        } else if let Some(mulai) = state_vp.bone_god_mulai.take() {
+            let mulai_layar = state_vp.bone_god_layar_mulai.take();
+            let akhir = state_vp.bone_god_pratinjau.take();
+            if let (Some(mulai_layar), Some(akhir)) = (mulai_layar, akhir) {
+                let jarak_layar = match pointer_pos {
+                    Some(p) => {
+                        ((p.x - mulai_layar[0]).powi(2) + (p.y - mulai_layar[1]).powi(2)).sqrt()
+                    }
+                    None => ((akhir[0] - mulai[0]) * state_vp.zoom)
+                        .hypot((akhir[1] - mulai[1]) * state_vp.zoom),
+                };
+                riwayat.catat_undo_sebelum_aksi(&*proyek, "create bone");
+                if jarak_layar < AMBANG_DRAG_BONE_GOD {
+                    let id_bone = proyek.buat_bone_god(mulai, 0.0, 0.0);
+                    state_ui.tambah_log("BONE", format!("Created Point Bone '{}'", id_bone));
+                } else {
+                    let dx = akhir[0] - mulai[0];
+                    let dy = akhir[1] - mulai[1];
+                    let mut panjang = (dx * dx + dy * dy).sqrt();
+                    // Konvensi bone: 0° = atas → sudut = atan2(dx, -dy).
+                    let mut sudut = dx.atan2(-dy).to_degrees();
+                    if snap.aktif {
+                        // Panjang disnap ke kelipatan `snap_pixel` layar dalam satuan dunia.
+                        let langkah = (snap.pixel / state_vp.zoom.max(0.01)).max(0.0001);
+                        panjang = (panjang / langkah).round() * langkah;
+                        sudut = snap.snap_rotasi(sudut);
+                    }
+                    let id_bone = proyek.buat_bone_god(
+                        mulai,
+                        panjang.clamp(0.0, PANJANG_BONE_MAKS),
+                        sudut,
+                    );
+                    state_ui.tambah_log(
+                        "BONE",
+                        format!("Created Long Bone '{}'", id_bone),
+                    );
+                }
+            }
+            state_vp.bone_god_layar_mulai = None;
+            state_vp.bone_god_pratinjau = None;
         }
     }
 
@@ -807,8 +976,11 @@ pub fn gambar_viewport(
             state_vp.dunia_ke_layar(pusat_vp, p)
         };
 
-        // Gambar Mesh wireframe & Weight Paint vertex jika layer memiliki Mesh
-        if let Some(mesh) = mesh_opt {
+        // Wireframe Mesh hanya tampil saat mode Vertices God / Weight Paint,
+        // supaya tidak menutupi tekstur layer saat mode lain aktif.
+        let tampilkan_wireframe = state_ui.alat_aktif == AlatViewport::WeightPaint
+            || state_ui.mode_toolbox_viewport == ModeToolBoxViewport::VerticesGod;
+        if let (true, Some(mesh)) = (tampilkan_wireframe, mesh_opt) {
             let terpilih = state_ui_terpilih(proyek, &node.id_unik);
             let warna_kawat = Color32::from_rgba_unmultiplied(
                 pengaturan.warna_mesh_inline_point[0],
@@ -1146,6 +1318,7 @@ pub fn gambar_viewport(
         && state_vp.drag_gizmo.is_none()
         && state_vp.drag_reposisi_pin.is_none()
         && !mode_vertices_god
+        && !mode_bone_god
     {
         if let Some(pos_ptr) = pointer_pos {
             let radius_klik = 18.0f32;
@@ -1186,13 +1359,25 @@ pub fn gambar_viewport(
                 } else if mode_select {
                     let pose_cek = hitung_fk_rantai(&mut proyek.daftar_bone);
                     let mut kandidat_bone: Option<(String, f32)> = None;
-                    for (idx, (_, ujung, _)) in pose_cek.iter().enumerate() {
-                        let jarak = pos_ptr.distance(state_vp.dunia_ke_layar(pusat_vp, *ujung));
+                    for (idx, (pangkal_chk, _, rotasi_chk)) in pose_cek.iter().enumerate() {
+                        let bone = &proyek.daftar_bone[idx];
+                        // Handle Bone mengikuti arah visual (True + Fake Rotation).
+                        let arah = arah_bone_derajat(bone.rotasi_visual_derajat(*rotasi_chk));
+                        let ujung_dunia = [
+                            pangkal_chk[0] + bone.panjang * arah[0],
+                            pangkal_chk[1] + bone.panjang * arah[1],
+                        ];
+                        let titik_handle = if bone.apakah_point_bone() {
+                            *pangkal_chk
+                        } else {
+                            ujung_dunia
+                        };
+                        let jarak =
+                            pos_ptr.distance(state_vp.dunia_ke_layar(pusat_vp, titik_handle));
                         if jarak < radius_klik
                             && kandidat_bone.as_ref().map_or(true, |k| jarak < k.1)
                         {
-                            kandidat_bone =
-                                Some((proyek.daftar_bone[idx].id_unik.clone(), jarak));
+                            kandidat_bone = Some((bone.id_unik.clone(), jarak));
                         }
                     }
                     if let Some((id_b, _)) = kandidat_bone {
@@ -1413,9 +1598,8 @@ pub fn gambar_viewport(
         tema.warna_tulang[1],
         tema.warna_tulang[2],
     );
-    for (idx, (pangkal, ujung, _)) in pose_bone.iter().enumerate() {
+    for (idx, (pangkal, _ujung, rotasi_true)) in pose_bone.iter().enumerate() {
         let p0 = state_vp.dunia_ke_layar(pusat_vp, *pangkal);
-        let p1 = state_vp.dunia_ke_layar(pusat_vp, *ujung);
         let id_bone = proyek.daftar_bone[idx].id_unik.clone();
         let terpilih = state_ui_terpilih(proyek, &id_bone);
         let warna = if terpilih {
@@ -1424,9 +1608,17 @@ pub fn gambar_viewport(
             warna_bone
         };
 
-        painter_kerja.line_segment([p0, p1], Stroke::new(3.0, warna));
-        painter_kerja.circle_filled(p0, 5.0, warna);
-        painter_kerja.circle_stroke(p1, 4.0, Stroke::new(1.5, warna));
+        // Arah visual = True Rotation dunia + Fake Rotation (rest orientation).
+        let sudut_visual = proyek.daftar_bone[idx].rotasi_visual_derajat(*rotasi_true);
+        let panjang = proyek.daftar_bone[idx].panjang;
+        gambar_bone_visual(
+            &painter_kerja,
+            p0,
+            sudut_visual,
+            panjang * state_vp.zoom,
+            warna,
+            terpilih,
+        );
 
         // Drag ujung bone untuk memutar (FK) atau menggerakkan target (IK)
         if state_ui.alat_aktif == AlatViewport::Select && primary_down {
@@ -1434,6 +1626,9 @@ pub fn gambar_viewport(
                 if id_aktif == &id_bone {
                     if let Some(pos_ptr) = pointer_pos {
                         let target_dunia = state_vp.layar_ke_dunia(pusat_vp, pos_ptr);
+                        // Rotasi induk = rotasi dunia True - rotasi lokal bone ini.
+                        let rotasi_induk =
+                            *rotasi_true - proyek.daftar_bone[idx].rotasi_lokal_derajat;
                         let bone = &mut proyek.daftar_bone[idx];
                         if bone.mode_kinematika == ModeKinematika::IK {
                             bone.target_ik.posisi_target = target_dunia;
@@ -1448,10 +1643,38 @@ pub fn gambar_viewport(
                         } else {
                             let dx = target_dunia[0] - bone.posisi_pangkal[0];
                             let dy = target_dunia[1] - bone.posisi_pangkal[1];
-                            bone.rotasi_lokal_derajat = dy.atan2(dx).to_degrees();
+                            // Konvensi bone: 0° = atas → sudut = atan2(dx, -dy).
+                            let sudut_target = dx.atan2(-dy).to_degrees();
+                            // Kursor mengikuti arah visual, jadi kurangi Fake Rotation
+                            // dan rotasi induk agar True Rotation konsisten.
+                            let true_baru =
+                                sudut_target - bone.rotasi_palsu_derajat - rotasi_induk;
+                            bone.rotasi_lokal_derajat = snap.snap_rotasi(true_baru);
                         }
                     }
                 }
+            }
+        }
+    }
+
+    // Pratinjau Long Bone selama drag Bone God berlangsung.
+    if mode_bone_god && primary_down {
+        if let (Some(mulai), Some(akhir)) = (state_vp.bone_god_mulai, state_vp.bone_god_pratinjau) {
+            let p0 = state_vp.dunia_ke_layar(pusat_vp, mulai);
+            let p1 = state_vp.dunia_ke_layar(pusat_vp, akhir);
+            let dx = akhir[0] - mulai[0];
+            let dy = akhir[1] - mulai[1];
+            let panjang_layar = p0.distance(p1);
+            if panjang_layar >= AMBANG_DRAG_BONE_GOD {
+                let sudut = dx.atan2(-dy).to_degrees();
+                gambar_bone_visual(
+                    &painter_kerja,
+                    p0,
+                    sudut,
+                    panjang_layar,
+                    Color32::from_rgb(0, 235, 255),
+                    true,
+                );
             }
         }
     }
@@ -1460,7 +1683,7 @@ pub fn gambar_viewport(
     // titik kontrol, dan garis bantu) dengan ukuran layar yang konstan.
     if let Some(info) = saring_gizmo_aktif(
         state_ui.tampilkan_gizmo_transform && !state_vp.sembunyikan_overlay_mcp,
-        info_gizmo_terpilih(proyek, state_vp, pusat_vp),
+        info_gizmo_terpilih(proyek, state_vp, pusat_vp, izinkan_bone_gizmo),
     ) {
         gambar_gizmo_transform(&painter_kerja, &info, state_vp.drag_gizmo.as_ref());
     }
@@ -1664,6 +1887,43 @@ pub fn gambar_viewport(
                     if respon_spline.clicked() {
                         state_ui.tampilkan_spline_god = !state_ui.tampilkan_spline_god;
                     }
+
+                    // 4) Bone God
+                    let ringkasan_bone = pengaturan.keybinds.toggle_bone_god.ringkasan();
+                    let aktif_bone = state_ui.mode_toolbox_viewport == ModeToolBoxViewport::BoneGod;
+                    let tooltip_bone = if ringkasan_bone.is_empty() {
+                        ModeToolBoxViewport::BoneGod.tooltip_lengkap()
+                    } else {
+                        format!(
+                            "ToolBox: Bone God ({})\n{}",
+                            ringkasan_bone,
+                            ModeToolBoxViewport::BoneGod.deskripsi_tooltip()
+                        )
+                    };
+                    let respon_bone = tombol_toolbox(ui, aktif_bone, tooltip_bone, &|p, pusat, warna| {
+                        let s = Stroke::new(1.3_f32, warna);
+                        // Ikon tulang: sendi + badan meruncing ke kanan atas.
+                        let a = Pos2::new(pusat.x - 8.0, pusat.y + 7.0);
+                        let b = Pos2::new(pusat.x + 8.0, pusat.y - 7.0);
+                        p.line_segment([a, b], s);
+                        p.circle_filled(a, 3.0, warna);
+                        p.circle_stroke(b, 2.0, s);
+                    });
+                    if respon_bone.clicked() {
+                        if aktif_bone {
+                            state_ui.mode_toolbox_viewport =
+                                ModeToolBoxViewport::UniversalTransformGizmo;
+                            state_ui.tampilkan_gizmo_transform = true;
+                        } else {
+                            // Gizmo tetap aktif agar cincin rotasi Bone bisa memakai Alt.
+                            state_ui.mode_toolbox_viewport = ModeToolBoxViewport::BoneGod;
+                            state_ui.tampilkan_gizmo_transform = true;
+                            state_vp.drag_gizmo = None;
+                        }
+                        state_ui.vertex_drag_mesh = None;
+                        state_ui.vertex_hover_mesh = None;
+                        state_ui.vertex_drag_snapshot = None;
+                    }
                 });
             });
         });
@@ -1672,7 +1932,7 @@ pub fn gambar_viewport(
     // di viewport. Widget tetap menang atas area drag karena didaftarkan setelahnya.
     // HUD koordinat & chip Rulers ikut disembunyikan saat tangkapan MCP canvas-only.
     if !state_vp.sembunyikan_overlay_mcp {
-        gambar_toggle_guide(ui, rect_kerja, pengaturan, &palet);
+        gambar_toggle_guide(ui, rect_kerja, pengaturan, state_ui, &palet);
         gambar_hud_koordinat(&painter_kerja, rect_kerja, state_vp, proyek, &palet);
     }
 }
@@ -1682,13 +1942,14 @@ fn gambar_toggle_guide(
     ui: &mut egui::Ui,
     rect_kerja: Rect,
     pengaturan: &mut PengaturanAplikasi,
+    state_ui: &mut StateAntarmuka,
     palet: &PaletViewport,
 ) {
     // Digambar sebagai widget biasa di Ui viewport (bukan Area terpisah) supaya
     // klik checkbox menang atas area drag viewport yang menutupi wilayah yang sama.
     let rect_chip = Rect::from_min_size(
-        Pos2::new(rect_kerja.max.x - 338.0, rect_kerja.min.y + 8.0),
-        Vec2::new(330.0, 26.0),
+        Pos2::new(rect_kerja.max.x - 578.0, rect_kerja.min.y + 8.0),
+        Vec2::new(570.0, 26.0),
     );
     ui.scope_builder(egui::UiBuilder::new().max_rect(rect_chip), |ui| {
         egui::Frame::none()
@@ -1701,6 +1962,24 @@ fn gambar_toggle_guide(
                         .on_hover_text("Show / hide the pixel ruler along the top and left edges");
                     ui.checkbox(&mut pengaturan.tampilkan_sumbu_tengah, "Guides")
                         .on_hover_text("Show / hide the guideline lines on the canvas");
+                    ui.checkbox(&mut state_ui.snapping_aktif, "Snap (Tab)")
+                        .on_hover_text("Snap gizmo move/rotate to fixed increments (Tab)");
+                    ui.label("Move:");
+                    ui.add(
+                        egui::DragValue::new(&mut state_ui.snap_pixel)
+                            .speed(0.5)
+                            .range(1.0..=100.0)
+                            .suffix(" px"),
+                    )
+                    .on_hover_text("Snap increment for gizmo position");
+                    ui.label("Rotate:");
+                    ui.add(
+                        egui::DragValue::new(&mut state_ui.snap_derajat)
+                            .speed(0.5)
+                            .range(1.0..=90.0)
+                            .suffix("°"),
+                    )
+                    .on_hover_text("Snap increment for gizmo rotation");
                     ui.label("Smoothing");
                     egui::ComboBox::from_id_source("combo_smoothing_viewport")
                         .selected_text(pengaturan.penyaring_tampilan.label())
@@ -1879,6 +2158,8 @@ struct InfoGizmo {
     id_node: String,
     pusat_layar: Pos2,
     rotasi_derajat: f32,
+    /// `true` bila node ini Bone (cincin rotasi mengubah True/Fake Rotation).
+    adalah_bone: bool,
 }
 
 impl InfoGizmo {
@@ -1891,17 +2172,96 @@ fn info_gizmo_terpilih(
     proyek: &ProyekAnimus,
     state_vp: &StateViewport,
     pusat_vp: Pos2,
+    // Bone hanya menampilkan gizmo di mode Bone God (cincin rotasi Fake/True).
+    izinkan_bone: bool,
 ) -> Option<InfoGizmo> {
     let id = proyek.id_terpilih.as_ref()?;
-    let node = proyek.folder_character.cari_node(id)?;
-    if !node.terlihat || !matches!(node.tipe, TipeNode::RasterLayer | TipeNode::Group) {
+    if let Some(node) = proyek.folder_character.cari_node(id) {
+        if !node.terlihat || !matches!(node.tipe, TipeNode::RasterLayer | TipeNode::Group) {
+            return None;
+        }
+        return Some(InfoGizmo {
+            id_node: node.id_unik.clone(),
+            pusat_layar: state_vp.dunia_ke_layar(pusat_vp, node.transformasi.posisi),
+            rotasi_derajat: node.transformasi.rotasi_derajat,
+            adalah_bone: false,
+        });
+    }
+
+    // Bone terpilih (Bone God): pusat = pangkal hasil FK, rotasi = True Rotation dunia.
+    if !izinkan_bone {
         return None;
     }
+    let indeks = proyek.daftar_bone.iter().position(|b| &b.id_unik == id)?;
+    let mut salinan = proyek.daftar_bone.clone();
+    let pose = hitung_fk_rantai(&mut salinan);
+    let (pangkal, _, rotasi) = *pose.get(indeks)?;
     Some(InfoGizmo {
-        id_node: node.id_unik.clone(),
-        pusat_layar: state_vp.dunia_ke_layar(pusat_vp, node.transformasi.posisi),
-        rotasi_derajat: node.transformasi.rotasi_derajat,
+        id_node: id.clone(),
+        pusat_layar: state_vp.dunia_ke_layar(pusat_vp, pangkal),
+        rotasi_derajat: rotasi,
+        adalah_bone: true,
     })
+}
+
+/// Menggambar satu Bone di Viewport.
+///
+/// Long Bone (`panjang > 0`) digambar sebagai badan meruncing (tapered polygon)
+/// berwarna cyan dengan sendi di pangkal. Point Bone (`panjang == 0`) digambar
+/// sebagai simbol crosshair `(+)` dengan lingkaran kecil di pusat pangkal.
+fn gambar_bone_visual(
+    painter: &egui::Painter,
+    pangkal: Pos2,
+    sudut_derajat: f32,
+    panjang_layar: f32,
+    warna: Color32,
+    terpilih: bool,
+) {
+    // Konvensi bone: 0° = lurus ke atas pada layar.
+    let arah_bone = arah_bone_derajat(sudut_derajat);
+    let arah = Vec2::new(arah_bone[0], arah_bone[1]);
+
+    if panjang_layar <= 0.5 {
+        let r = if terpilih { 7.0 } else { 5.5 };
+        painter.circle_stroke(pangkal, r, Stroke::new(1.8, warna));
+        painter.circle_filled(pangkal, 1.6, warna);
+        let panjang_silang = r + 5.0;
+        painter.line_segment(
+            [
+                Pos2::new(pangkal.x - panjang_silang, pangkal.y),
+                Pos2::new(pangkal.x + panjang_silang, pangkal.y),
+            ],
+            Stroke::new(1.4, warna),
+        );
+        painter.line_segment(
+            [
+                Pos2::new(pangkal.x, pangkal.y - panjang_silang),
+                Pos2::new(pangkal.x, pangkal.y + panjang_silang),
+            ],
+            Stroke::new(1.4, warna),
+        );
+        return;
+    }
+
+    let ujung = pangkal + arah * panjang_layar;
+    let normal = Vec2::new(-arah.y, arah.x);
+    let lebar_pangkal = if terpilih { 5.0 } else { 4.0 };
+    let lebar_ujung = 0.8;
+    let isi = Color32::from_rgba_unmultiplied(warna.r(), warna.g(), warna.b(), 140);
+    painter.add(egui::Shape::convex_polygon(
+        vec![
+            pangkal + normal * lebar_pangkal,
+            ujung + normal * lebar_ujung,
+            ujung - normal * lebar_ujung,
+            pangkal - normal * lebar_pangkal,
+        ],
+        isi,
+        Stroke::new(1.2, warna),
+    ));
+    let r_sendi = if terpilih { 5.5 } else { 4.5 };
+    painter.circle_filled(pangkal, r_sendi, warna);
+    painter.circle_stroke(pangkal, r_sendi, Stroke::new(1.2, Color32::WHITE));
+    painter.circle_stroke(ujung, 2.5, Stroke::new(1.2, warna));
 }
 
 /// Empat sudut lokal layer (piksel, relatif titik pusat) untuk quad statis.
@@ -2304,6 +2664,7 @@ mod tests {
             id_node: "layer_uji".to_string(),
             pusat_layar: Pos2::new(120.0, 90.0),
             rotasi_derajat: 0.0,
+            adalah_bone: false,
         }
     }
 

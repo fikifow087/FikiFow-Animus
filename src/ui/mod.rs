@@ -41,6 +41,8 @@ pub enum ModeToolBoxViewport {
     VerticesGod,
     /// Kontrol visual Spline Deformer (toggle visibilitas pin/kurva).
     SplineGod,
+    /// Membuat Bone baru langsung di Viewport (Point Bone / Long Bone).
+    BoneGod,
 }
 
 impl ModeToolBoxViewport {
@@ -50,6 +52,7 @@ impl ModeToolBoxViewport {
             Self::UniversalTransformGizmo => "ToolBox: Universal Transform Gizmo",
             Self::VerticesGod => "ToolBox: Vertices God (E)",
             Self::SplineGod => "ToolBox: Spline God",
+            Self::BoneGod => "ToolBox: Bone God",
         }
     }
 
@@ -59,6 +62,9 @@ impl ModeToolBoxViewport {
             Self::UniversalTransformGizmo => "Move, rotate, and transform the selected layer/deformer.",
             Self::VerticesGod => "Click & Drag to deform mesh | Ctrl + Click & Drag to edit vertex position & UV without deforming the image.",
             Self::SplineGod => "Show & control Spline Deformer.",
+            Self::BoneGod => {
+                "Click empty canvas to create a Point Bone | Click & Drag to create a Long Bone\nAlt + drag the rotation ring to edit Fake Rotation, otherwise True Rotation."
+            }
         }
     }
 
@@ -132,6 +138,19 @@ pub struct StateAntarmuka {
     pub simetri_mesh_sumber: Option<String>,
     /// Pilihan dropdown Target Layer untuk fitur Symmetrical X Mesh di Inspector.
     pub simetri_mesh_target: Option<String>,
+    /// Snapping Universal Transform Gizmo (checkbox `Snap (Tab)` di toolbar Viewport).
+    pub snapping_aktif: bool,
+    /// Kelipatan snap posisi (layar, px) — default 5.0.
+    pub snap_pixel: f32,
+    /// Kelipatan snap rotasi (derajat) — default 5.0.
+    pub snap_derajat: f32,
+    /// ID Bone yang sedang di-rename (baris editor di panel Hierarchy / Inspector).
+    pub bone_rename_target: Option<String>,
+    /// Bagian nama Bone (tanpa prefix `B - `) yang sedang diketik user.
+    pub bone_rename_input: String,
+    /// `true` bila editor rename dibuka lewat context menu Hierarchy
+    /// (bar rename di atas panel ikut tampil).
+    pub bone_rename_aktif_hierarki: bool,
 }
 
 /// Snapshot kondisi vertex saat drag Vertices God dimulai.
@@ -189,6 +208,12 @@ impl Default for StateAntarmuka {
             vertex_drag_snapshot: None,
             simetri_mesh_sumber: None,
             simetri_mesh_target: None,
+            snapping_aktif: false,
+            snap_pixel: 5.0,
+            snap_derajat: 5.0,
+            bone_rename_target: None,
+            bone_rename_input: String::new(),
+            bone_rename_aktif_hierarki: false,
         }
     }
 }
@@ -219,6 +244,20 @@ impl StateAntarmuka {
     pub fn atur_parameter_auto_mesh(&mut self, id_layer: &str, parameter: ParameterAutoMesh) {
         self.parameter_auto_mesh
             .insert(id_layer.to_string(), parameter);
+    }
+
+    /// Membuka editor rename Bone (prefix `B - ` dikunci di luar input).
+    pub fn mulai_rename_bone(&mut self, id_bone: &str) {
+        let (_, sisa) = crate::model::pisahkan_prefix_bone(id_bone);
+        self.bone_rename_target = Some(id_bone.to_string());
+        self.bone_rename_input = sisa.to_string();
+    }
+
+    /// Menutup editor rename Bone tanpa menyimpan.
+    pub fn batal_rename_bone(&mut self) {
+        self.bone_rename_target = None;
+        self.bone_rename_input.clear();
+        self.bone_rename_aktif_hierarki = false;
     }
 }
 

@@ -1,5 +1,6 @@
 use crate::model::{
-    bangun_auto_mesh_dengan_mask, ModeKinematika, ProyekAnimus, TipeBezier, TipeNode,
+    bangun_auto_mesh_dengan_mask, normalisasi_sudut_derajat, pisahkan_prefix_bone,
+    ModeKinematika, ProyekAnimus, TipeBezier, TipeNode, PANJANG_BONE_MAKS,
 };
 use crate::ui::{AlatViewport, StateAntarmuka};
 use egui::{Color32, RichText, Ui};
@@ -546,6 +547,50 @@ fn gambar_inspector_bone(
     state_ui: &mut StateAntarmuka,
     id_bone: &str,
 ) {
+    // === Edit Name: prefix `B - ` dikunci, user hanya mengedit bagian nama ===
+    // Saat rename dibuka dari Hierarchy untuk bone lain, buffer itu tidak diganggu.
+    if !state_ui.bone_rename_aktif_hierarki && state_ui.bone_rename_target.as_deref() != Some(id_bone)
+    {
+        state_ui.mulai_rename_bone(id_bone);
+    }
+    let (prefix, _) = pisahkan_prefix_bone(id_bone);
+    let target_ini = state_ui.bone_rename_target.as_deref() == Some(id_bone);
+    let mut terapkan_rename = false;
+    ui.horizontal(|ui| {
+        ui.label("Name:");
+        if !prefix.is_empty() {
+            ui.label(RichText::new(prefix).strong());
+        }
+        if target_ini {
+            let teks = ui.add(
+                egui::TextEdit::singleline(&mut state_ui.bone_rename_input)
+                    .desired_width(140.0)
+                    .hint_text("Bone name"),
+            );
+            if teks.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                terapkan_rename = true;
+            }
+        } else {
+            ui.label(RichText::new(id_bone.strip_prefix(prefix).unwrap_or(id_bone)));
+        }
+    });
+    if terapkan_rename {
+        let suffix = state_ui.bone_rename_input.trim().to_string();
+        let kandidat = format!("{}{}", prefix, suffix);
+        match proyek.ganti_nama_bone(id_bone, &kandidat) {
+            Ok(()) => {
+                state_ui.tambah_log("BONE", format!("Renamed '{}' to '{}'", id_bone, kandidat));
+                state_ui.bone_rename_target = Some(kandidat.clone());
+                state_ui.bone_rename_input = suffix;
+            }
+            Err(pesan) => {
+                state_ui.tambah_log("WARN", pesan);
+                state_ui.mulai_rename_bone(id_bone);
+            }
+        }
+    }
+    ui.separator();
+
     if let Some(bone) = proyek.daftar_bone.iter_mut().find(|b| b.id_unik == id_bone) {
         ui.horizontal(|ui| {
             ui.label("Kinematics:");
@@ -554,15 +599,44 @@ fn gambar_inspector_bone(
         });
         ui.horizontal(|ui| {
             ui.label("Length:");
-            ui.add(egui::DragValue::new(&mut bone.panjang).range(10.0..=500.0));
+            // 0.0 = Point Bone (crosshair), bukan batas minimum 10 px lagi.
+            ui.add(
+                egui::DragValue::new(&mut bone.panjang)
+                    .speed(0.5)
+                    .range(0.0..=PANJANG_BONE_MAKS),
+            );
         });
         ui.horizontal(|ui| {
-            ui.label("Rotation:");
-            ui.add(
-                egui::DragValue::new(&mut bone.rotasi_lokal_derajat)
-                    .speed(0.5)
-                    .suffix("°"),
-            );
+            ui.label("Fake Rotation:");
+            let mut derajat = bone.rotasi_palsu_derajat;
+            if ui
+                .add(
+                    egui::DragValue::new(&mut derajat)
+                        .speed(0.5)
+                        .range(-180.0..=180.0)
+                        .suffix("°"),
+                )
+                .on_hover_text("Visual-only rest orientation. Does not move child bones or bound layers.")
+                .changed()
+            {
+                bone.rotasi_palsu_derajat = normalisasi_sudut_derajat(derajat);
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("True Rotation:");
+            let mut derajat = bone.rotasi_lokal_derajat;
+            if ui
+                .add(
+                    egui::DragValue::new(&mut derajat)
+                        .speed(0.5)
+                        .range(-180.0..=180.0)
+                        .suffix("°"),
+                )
+                .on_hover_text("Kinematic rotation: drives child bones (FK) and deforms bound layers.")
+                .changed()
+            {
+                bone.rotasi_lokal_derajat = normalisasi_sudut_derajat(derajat);
+            }
         });
         if bone.mode_kinematika == ModeKinematika::IK {
             ui.horizontal(|ui| {

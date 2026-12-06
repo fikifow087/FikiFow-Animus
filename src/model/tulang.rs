@@ -1,5 +1,8 @@
-use crate::model::DataMesh;
+use crate::model::{normalisasi_sudut_derajat, DataMesh};
 use serde::{Deserialize, Serialize};
+
+/// Panjang maksimum sebuah Bone (px). Panjang minimum 0.0 (Point Bone).
+pub const PANJANG_BONE_MAKS: f32 = 500.0;
 
 /// Mode kinematika pada rantai Bone: FK (Forward Kinematics) atau IK (Inverse Kinematics).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,8 +35,16 @@ pub struct DataBone {
     pub id_unik: String,
     pub id_bone_induk: Option<String>,
     pub posisi_pangkal: [f32; 2],
+    /// Panjang bone dalam px. `0.0` berarti **Point Bone** (hanya titik sendi).
     pub panjang: f32,
+    /// **True Rotation**: rotasi kinematika sebenarnya. Menggerakkan child bone
+    /// pada rantai FK dan mendeformasi layer/vertex yang terikat.
     pub rotasi_lokal_derajat: f32,
+    /// **Fake Rotation**: hanya memutar arah tampilan visual bone di Viewport
+    /// (rest/setup orientation). Tidak memutar child bone maupun layer terikat.
+    /// `#[serde(default)]` menjaga file `.animus_rig` lama tetap terbaca.
+    #[serde(default)]
+    pub rotasi_palsu_derajat: f32,
     pub mode_kinematika: ModeKinematika,
     pub target_ik: TargetIK,
     /// Daftar ID layer target yang terikat (digunakan untuk Bind To Layer & Boilerplate Rig Template).
@@ -41,6 +52,8 @@ pub struct DataBone {
     /// Snapshot Original State untuk Bone.
     pub posisi_awal: [f32; 2],
     pub rotasi_awal_derajat: f32,
+    #[serde(default)]
+    pub rotasi_palsu_awal_derajat: f32,
     pub panjang_awal: f32,
 }
 
@@ -50,56 +63,146 @@ impl DataBone {
             id_unik,
             id_bone_induk: None,
             posisi_pangkal,
-            panjang: panjang.max(10.0),
-            rotasi_lokal_derajat: rotasi_derajat,
+            // Point Bone (panjang 0.0) harus diizinkan: tidak ada batas minimum.
+            panjang: panjang.clamp(0.0, PANJANG_BONE_MAKS),
+            rotasi_lokal_derajat: normalisasi_sudut_derajat(rotasi_derajat),
+            rotasi_palsu_derajat: 0.0,
             mode_kinematika: ModeKinematika::FK,
             target_ik: TargetIK::default(),
             daftar_layer_terikat: Vec::new(),
             posisi_awal: posisi_pangkal,
-            rotasi_awal_derajat: rotasi_derajat,
-            panjang_awal: panjang.max(10.0),
+            rotasi_awal_derajat: normalisasi_sudut_derajat(rotasi_derajat),
+            rotasi_palsu_awal_derajat: 0.0,
+            panjang_awal: panjang.clamp(0.0, PANJANG_BONE_MAKS),
         }
+    }
+
+    /// `true` bila bone tidak punya panjang (digambar sebagai crosshair).
+    pub fn apakah_point_bone(&self) -> bool {
+        self.panjang <= 0.0
+    }
+
+    /// Arah visual bone di dunia: True Rotation dunia + Fake Rotation.
+    /// Hanya dipakai untuk menggambar gizmo tulang, **bukan** untuk FK.
+    pub fn rotasi_visual_derajat(&self, rotasi_dunia_derajat: f32) -> f32 {
+        normalisasi_sudut_derajat(rotasi_dunia_derajat + self.rotasi_palsu_derajat)
     }
 
     pub fn simpan_state_awal(&mut self) {
         self.posisi_awal = self.posisi_pangkal;
         self.rotasi_awal_derajat = self.rotasi_lokal_derajat;
+        self.rotasi_palsu_awal_derajat = self.rotasi_palsu_derajat;
         self.panjang_awal = self.panjang;
     }
 
     pub fn kembalikan_ke_state_awal(&mut self) {
         self.posisi_pangkal = self.posisi_awal;
         self.rotasi_lokal_derajat = self.rotasi_awal_derajat;
+        self.rotasi_palsu_derajat = self.rotasi_palsu_awal_derajat;
         self.panjang = self.panjang_awal;
     }
 
     /// Menghitung posisi ujung tulang berdasarkan rotasi dan panjangnya (FK).
     pub fn hitung_ujung_tulang(&self, rotasi_dunia_derajat: f32) -> [f32; 2] {
-        let rad = rotasi_dunia_derajat.to_radians();
+        let arah = arah_bone_derajat(rotasi_dunia_derajat);
         [
-            self.posisi_pangkal[0] + self.panjang * rad.cos(),
-            self.posisi_pangkal[1] + self.panjang * rad.sin(),
+            self.posisi_pangkal[0] + self.panjang * arah[0],
+            self.posisi_pangkal[1] + self.panjang * arah[1],
         ]
     }
 }
 
-/// Menghitung posisi & rotasi dunia untuk seluruh rantai tulang (Forward Kinematics).
-pub fn hitung_fk_rantai(daftar_bone: &mut [DataBone]) -> Vec<([f32; 2], [f32; 2], f32)> {
-    let mut hasil: Vec<([f32; 2], [f32; 2], f32)> = vec![([0.0, 0.0], [0.0, 0.0], 0.0); daftar_bone.len()];
+/// Arah sumbu bone pada sudut tertentu (0° = lurus ke atas, positif searah jarum jam).
+///
+/// Konvensi ini dipakai bersama oleh FK, IK, gambar bone, dan hit-test ujung bone.
+/// Sumbu Y layar/dunia mengarah ke bawah, jadi 0° = (0, -1) dan 90° = (1, 0).
+pub fn arah_bone_derajat(derajat: f32) -> [f32; 2] {
+    let rad = derajat.to_radians();
+    [rad.sin(), -rad.cos()]
+}
 
-    for i in 0..daftar_bone.len() {
-        let mut rotasi_akumulasi = daftar_bone[i].rotasi_lokal_derajat;
-        if let Some(ref id_induk) = daftar_bone[i].id_bone_induk {
-            if let Some(idx_induk) = daftar_bone.iter().position(|b| &b.id_unik == id_induk) {
-                let (_, ujung_induk, rot_induk) = hasil[idx_induk];
-                daftar_bone[i].posisi_pangkal = ujung_induk;
-                rotasi_akumulasi += rot_induk;
+/// Menghitung posisi & rotasi dunia untuk seluruh rantai tulang (Forward Kinematics).
+///
+/// Evaluasi dilakukan secara **topologis** (parent selalu dihitung lebih dulu),
+/// bukan mengikuti urutan array. Dengan begitu child yang dibuat lebih dulu
+/// daripada parent tetap mendapat posisi & rotasi yang benar.
+///
+/// Fake Rotation (`rotasi_palsu_derajat`) **tidak** ikut dihitung di sini: ia
+/// hanya memutar tampilan visual bone, bukan kinematika rantai.
+pub fn hitung_fk_rantai(daftar_bone: &mut [DataBone]) -> Vec<([f32; 2], [f32; 2], f32)> {
+    let n = daftar_bone.len();
+    let mut hasil: Vec<([f32; 2], [f32; 2], f32)> = vec![([0.0, 0.0], [0.0, 0.0], 0.0); n];
+
+    // Peta ID -> indeks agar pencarian induk O(1).
+    let peta: std::collections::HashMap<&str, usize> = daftar_bone
+        .iter()
+        .enumerate()
+        .map(|(i, b)| (b.id_unik.as_str(), i))
+        .collect();
+
+    let indeks_induk: Vec<Option<usize>> = daftar_bone
+        .iter()
+        .map(|b| {
+            b.id_bone_induk
+                .as_deref()
+                .and_then(|id| peta.get(id).copied())
+                .filter(|&i| i != peta.get(b.id_unik.as_str()).copied().unwrap_or(usize::MAX))
+        })
+        .collect();
+
+    // Kedalaman = jumlah leluhur; urutkan naik agar induk dievaluasi lebih dulu.
+    let mut urutan: Vec<(usize, usize)> = Vec::with_capacity(n);
+    for i in 0..n {
+        let mut kedalaman = 0usize;
+        let mut cur = indeks_induk[i];
+        let mut penjaga = 0usize;
+        while let Some(p) = cur {
+            kedalaman += 1;
+            cur = indeks_induk[p];
+            penjaga += 1;
+            if penjaga > n {
+                // Siklus tak terduga: hentikan penelusuran agar tidak infinite loop.
+                break;
             }
+        }
+        urutan.push((kedalaman, i));
+    }
+    urutan.sort_unstable();
+
+    for (_, i) in urutan {
+        let mut rotasi_akumulasi = daftar_bone[i].rotasi_lokal_derajat;
+        if let Some(idx_induk) = indeks_induk[i] {
+            let (_, ujung_induk, rot_induk) = hasil[idx_induk];
+            daftar_bone[i].posisi_pangkal = ujung_induk;
+            rotasi_akumulasi += rot_induk;
         }
         let ujung = daftar_bone[i].hitung_ujung_tulang(rotasi_akumulasi);
         hasil[i] = (daftar_bone[i].posisi_pangkal, ujung, rotasi_akumulasi);
     }
     hasil
+}
+
+/// Rotasi dunia (**True Rotation** akumulasi) sebuah bone tanpa mengubah data apa pun.
+/// Dipakai untuk menghitung arah tampilan gizmo tulang di luar `hitung_fk_rantai`.
+pub fn rotasi_dunia_bone(daftar_bone: &[DataBone], indeks: usize) -> f32 {
+    let mut total = 0.0;
+    let mut cur = Some(indeks);
+    let mut penjaga = 0usize;
+    while let Some(i) = cur {
+        let Some(bone) = daftar_bone.get(i) else {
+            break;
+        };
+        total += bone.rotasi_lokal_derajat;
+        cur = bone
+            .id_bone_induk
+            .as_deref()
+            .and_then(|id| daftar_bone.iter().position(|b| b.id_unik == id));
+        penjaga += 1;
+        if penjaga > daftar_bone.len() {
+            break;
+        }
+    }
+    total
 }
 
 /// Solver Inverse Kinematics 2-Tulang (Law of Cosines) untuk anggota gerak seperti lengan dan kaki.
@@ -118,7 +221,8 @@ pub fn hitung_ik_dua_tulang(
     let jarak_min = (panjang_1 - panjang_2).abs().max(0.1);
     let d = jarak_mentah.clamp(jarak_min, jarak_maks);
 
-    let sudut_target = dy.atan2(dx);
+    // Konvensi bone: 0° = atas, jadi sudut target = atan2(dx, -dy).
+    let sudut_target = dx.atan2(-dy);
 
     let cos_a = ((panjang_1 * panjang_1 + d * d - panjang_2 * panjang_2) / (2.0 * panjang_1 * d))
         .clamp(-1.0, 1.0);
@@ -133,6 +237,63 @@ pub fn hitung_ik_dua_tulang(
     let rotasi_2_lokal = arah * (std::f32::consts::PI - sudut_b);
 
     (rotasi_1.to_degrees(), rotasi_2_lokal.to_degrees())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uji_point_bone_panjang_nol_diizinkan() {
+        let bone = DataBone::baru("B - Point".to_string(), [5.0, 5.0], 0.0, 0.0);
+        assert_eq!(bone.panjang, 0.0, "panjang 0.0 harus diizinkan (Point Bone)");
+        assert!(bone.apakah_point_bone());
+        assert_eq!(bone.panjang_awal, 0.0);
+
+        let panjang = DataBone::baru("B - Long".to_string(), [0.0, 0.0], 999.0, 0.0);
+        assert_eq!(panjang.panjang, PANJANG_BONE_MAKS, "panjang maksimum 500");
+        assert!(!panjang.apakah_point_bone());
+    }
+
+    #[test]
+    fn uji_fake_rotation_hanya_visual() {
+        let mut induk = DataBone::baru("B - Root".to_string(), [0.0, 0.0], 100.0, 0.0);
+        // Fake Rotation 90° hanya memutar TAMPILAN induk.
+        induk.rotasi_palsu_derajat = 90.0;
+        let mut anak = DataBone::baru("B - Child".to_string(), [0.0, 0.0], 50.0, 0.0);
+        anak.id_bone_induk = Some("B - Root".to_string());
+        let mut daftar = vec![induk, anak];
+
+        let pose = hitung_fk_rantai(&mut daftar);
+        // Child tetap di ujung True Rotation induk (0° = atas) = (0, -100), bukan (0, 100).
+        assert!(pose[1].0[0].abs() < 1e-3);
+        assert!((pose[1].0[1] + 100.0).abs() < 1e-3);
+        // Arah visual induk mengikuti Fake Rotation.
+        assert!((daftar[0].rotasi_visual_derajat(pose[0].2) - 90.0).abs() < 1e-3);
+
+        // True Rotation benar-benar memutar rantai & memindahkan child.
+        daftar[0].rotasi_palsu_derajat = 0.0;
+        daftar[0].rotasi_lokal_derajat = 90.0;
+        let pose = hitung_fk_rantai(&mut daftar);
+        // 90° = searah jarum jam ke kanan: child di (100, 0).
+        assert!((pose[1].0[0] - 100.0).abs() < 1e-3);
+        assert!(pose[1].0[1].abs() < 1e-3);
+    }
+
+    #[test]
+    fn uji_fk_topologis_child_dibuat_lebih_dulu() {
+        let mut anak = DataBone::baru("B - Child".to_string(), [0.0, 0.0], 50.0, 0.0);
+        anak.id_bone_induk = Some("B - Root".to_string());
+        let induk = DataBone::baru("B - Root".to_string(), [0.0, 0.0], 100.0, 90.0);
+        // Child berada di indeks 0 (dibuat lebih dulu daripada parent).
+        let mut daftar = vec![anak, induk];
+
+        let pose = hitung_fk_rantai(&mut daftar);
+        // Induk 90° = lurus ke kanan: ujung (100, 0).
+        assert!((pose[1].1[0] - 100.0).abs() < 1e-3);
+        // Child menempel di ujung induk walau urutan array terbalik.
+        assert!((pose[0].0[0] - 100.0).abs() < 1e-3);
+    }
 }
 
 /// Menghitung / mengaplikasikan kuas Weight Paint dari sebuah Bone ke titik-titik Vertex pada Mesh.

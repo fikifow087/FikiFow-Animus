@@ -135,6 +135,10 @@ impl AplikasiAnimus {
         self.state_vp.bone_sedang_diseret = None;
         self.state_vp.drag_reposisi_pin = None;
         self.state_vp.drag_gizmo = None;
+        self.state_vp.drag_rotasi_bone = None;
+        self.state_vp.bone_god_mulai = None;
+        self.state_vp.bone_god_layar_mulai = None;
+        self.state_vp.bone_god_pratinjau = None;
     }
 
     /// Mengambil snapshot **sebelum** gesture baru dimulai (klik, awal drag, atau ketikan).
@@ -265,6 +269,19 @@ impl AplikasiAnimus {
             return;
         }
 
+        // Snap (Tab): toggle snapping Universal Transform Gizmo.
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab)) {
+            self.state_ui.snapping_aktif = !self.state_ui.snapping_aktif;
+            self.state_ui.tambah_log(
+                "SNAP",
+                format!(
+                    "Snapping {}",
+                    if self.state_ui.snapping_aktif { "ON" } else { "OFF" }
+                ),
+            );
+            return;
+        }
+
         let kandidat = self.pengaturan.keybinds.semua_tombol_terpakai();
         let (ditahan, baru) = baca_tombol(ctx, self.state_ui.keybind_modifier_sebelum, &kandidat);
         if baru.is_empty() {
@@ -313,6 +330,25 @@ impl AplikasiAnimus {
             .cocok(&ditahan, &baru)
         {
             self.state_ui.tampilkan_spline_god = !self.state_ui.tampilkan_spline_god;
+        } else if self
+            .pengaturan
+            .keybinds
+            .toggle_bone_god
+            .cocok(&ditahan, &baru)
+        {
+            if self.state_ui.mode_toolbox_viewport == crate::ui::ModeToolBoxViewport::BoneGod {
+                self.state_ui.mode_toolbox_viewport =
+                    crate::ui::ModeToolBoxViewport::UniversalTransformGizmo;
+                self.state_ui.tampilkan_gizmo_transform = true;
+            } else {
+                // Gizmo tetap aktif agar cincin rotasi Bone bisa memakai Alt.
+                self.state_ui.mode_toolbox_viewport = crate::ui::ModeToolBoxViewport::BoneGod;
+                self.state_ui.tampilkan_gizmo_transform = true;
+                self.state_vp.drag_gizmo = None;
+            }
+            self.state_ui.vertex_drag_mesh = None;
+            self.state_ui.vertex_hover_mesh = None;
+            self.state_ui.vertex_drag_snapshot = None;
         }
     }
 }

@@ -448,6 +448,19 @@ pub fn buat_id_otomatis(
     }
 }
 
+/// Prefix ID tetap untuk setiap Bone (`B - <nama>`).
+/// Konstanta ini dikunci saat rename: user hanya mengedit bagian nama di belakangnya.
+pub const PREFIX_ID_BONE: &str = "B - ";
+
+/// Memisahkan ID Bone menjadi `(prefix tetap, bagian nama yang bisa diedit)`.
+/// ID tanpa prefix Bone dikembalikan apa adanya sebagai bagian nama.
+pub fn pisahkan_prefix_bone(id: &str) -> (&'static str, &str) {
+    match id.strip_prefix(PREFIX_ID_BONE) {
+        Some(sisa) => (PREFIX_ID_BONE, sisa),
+        None => ("", id),
+    }
+}
+
 /// Memvalidasi apakah sebuah nama layer unik terhadap himpunan ID yang sudah ada.
 pub fn validasi_nama_unik(kandidat: &str, id_terpakai: &HashSet<String>) -> bool {
     !kandidat.trim().is_empty() && !id_terpakai.contains(kandidat)
@@ -568,10 +581,22 @@ impl NodeHierarki {
             return false;
         }
 
+        // Tipe node sumber dipakai untuk mengizinkan hierarki parent-child antar-Bone.
+        let tipe_sumber = daftar_root
+            .iter()
+            .find_map(|r| r.cari_node(id_sumber))
+            .map(|n| n.tipe);
+
         let mut posisi_akhir = posisi;
         if posisi_akhir == PosisiDropHierarki::KeDalamFolder {
             if let Some(node_target) = daftar_root.iter().find_map(|r| r.cari_node(id_target)) {
-                let bisa_folder = matches!(node_target.tipe, TipeNode::Group | TipeNode::FolderRoot(_));
+                // Folder biasa selalu bisa jadi induk. Bone bisa menjadi induk Bone
+                // (rantai FK bertingkat tanpa batas), tetapi bukan layer/Group.
+                let bisa_folder = match node_target.tipe {
+                    TipeNode::Group | TipeNode::FolderRoot(_) => true,
+                    TipeNode::Bone => tipe_sumber == Some(TipeNode::Bone),
+                    _ => false,
+                };
                 if !bisa_folder {
                     posisi_akhir = PosisiDropHierarki::SesudahTarget;
                 }
@@ -801,6 +826,45 @@ mod tests {
         // Pastikan Layer A masih di Character.
         assert_eq!(id_anak(&roots[0]), vec!["Layer A", "Layer B", "Group 1"]);
         assert_eq!(id_anak(&roots[1]), vec!["B - Arm"]);
+    }
+
+    #[test]
+    fn uji_pindah_bone_ke_dalam_bone_lain() {
+        let mut bone_root = NodeHierarki::buat_folder_root(KategoriRoot::Bone);
+        bone_root.terbuka_di_ui = true;
+        bone_root
+            .daftar_anak
+            .push(NodeHierarki::buat_node_baru("B - Bone 1".to_string(), TipeNode::Bone));
+        bone_root
+            .daftar_anak
+            .push(NodeHierarki::buat_node_baru("B - Bone 2".to_string(), TipeNode::Bone));
+        let mut roots = vec![
+            NodeHierarki::buat_folder_root(KategoriRoot::Character),
+            bone_root,
+            NodeHierarki::buat_folder_root(KategoriRoot::WarpDeformer),
+        ];
+
+        // Bone 2 menjadi child Bone 1 (parent-child bertingkat).
+        let ok = NodeHierarki::pindahkan_node(
+            &mut roots,
+            "B - Bone 2",
+            "B - Bone 1",
+            super::PosisiDropHierarki::KeDalamFolder,
+        );
+        assert!(ok);
+        let induk = roots[1].cari_node("B - Bone 1").unwrap();
+        assert!(induk.terbuka_di_ui, "parent Bone harus terbuka otomatis");
+        assert_eq!(id_anak(induk), vec!["B - Bone 2"]);
+
+        // Anti-siklus: parent tidak boleh dipindah ke dalam anak/cucunya.
+        let ok = NodeHierarki::pindahkan_node(
+            &mut roots,
+            "B - Bone 1",
+            "B - Bone 2",
+            super::PosisiDropHierarki::KeDalamFolder,
+        );
+        assert!(!ok, "Bone tidak boleh di-drop ke subtree-nya sendiri");
+        assert!(roots[1].cari_node("B - Bone 1").is_some());
     }
 
     #[test]

@@ -19,6 +19,7 @@ enum AksiKonteksHierarki {
     PerbaruiStateAwal(String),
     BuatAutoMesh(String),
     BuatBone(String),
+    BuatBoneKosong,
     BuatWarpDeformer(String),
     HapusNode(String),
         PindahNode(String, String, PosisiDropHierarki),
@@ -79,6 +80,60 @@ pub fn gambar_panel_hierarki(
                 }
             }
         });
+    }
+
+    // Editor rename Bone (dibuka lewat context menu "Rename"). Prefix `B - ` dikunci.
+    if state_ui.bone_rename_aktif_hierarki {
+        if let Some(id_bone) = state_ui.bone_rename_target.clone() {
+            let (prefix, _) = crate::model::pisahkan_prefix_bone(&id_bone);
+            let mut terapkan = false;
+            let mut batal = false;
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Rename Bone:").strong());
+                    if !prefix.is_empty() {
+                        ui.label(RichText::new(prefix).strong());
+                    }
+                    let teks = ui.add(
+                        egui::TextEdit::singleline(&mut state_ui.bone_rename_input)
+                            .desired_width(150.0)
+                            .hint_text("Bone name"),
+                    );
+                    if ui.button("Rename").clicked()
+                        || (teks.lost_focus()
+                            && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                    {
+                        terapkan = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        batal = true;
+                    }
+                });
+            });
+            if terapkan {
+                let suffix = state_ui.bone_rename_input.trim().to_string();
+                let kandidat = format!("{}{}", prefix, suffix);
+                match proyek.ganti_nama_bone(&id_bone, &kandidat) {
+                    Ok(()) => {
+                        state_ui.tambah_log(
+                            "BONE",
+                            format!("Renamed '{}' to '{}'", id_bone, kandidat),
+                        );
+                        state_ui.bone_rename_target = Some(kandidat);
+                        state_ui.bone_rename_input = suffix;
+                        state_ui.bone_rename_aktif_hierarki = false;
+                    }
+                    Err(pesan) => {
+                        state_ui.tambah_log("WARN", pesan);
+                    }
+                }
+            }
+            if batal {
+                state_ui.batal_rename_bone();
+            }
+        } else {
+            state_ui.bone_rename_aktif_hierarki = false;
+        }
     }
 
     ui.separator();
@@ -259,6 +314,10 @@ pub fn gambar_panel_hierarki(
                 proyek.peta_mesh.insert(id, mesh);
             }
         }
+        AksiKonteksHierarki::BuatBoneKosong => {
+            let id_bone = proyek.buat_bone_kosong();
+            state_ui.tambah_log("BONE", format!("Created '{}' in Bone", id_bone));
+        }
         AksiKonteksHierarki::BuatBone(id) => {
             let pos = proyek
                 .cari_node(&id)
@@ -352,7 +411,17 @@ fn gambar_root_folder(
     });
 
 
-        // `.open(Some(..))` memaksa state tiap frame, jadi sinkronkan klik header ke model.
+        // Context menu Folder `Bone` → `Create Empty Bone`.
+    if kategori == KategoriRoot::Bone {
+        respon.header_response.clone().context_menu(|ui| {
+            if ui.button("Create Empty Bone").clicked() {
+                *aksi = AksiKonteksHierarki::BuatBoneKosong;
+                ui.close_menu();
+            }
+        });
+    }
+
+    // `.open(Some(..))` memaksa state tiap frame, jadi sinkronkan klik header ke model.
     if respon.header_response.clicked() {
         folder.terbuka_di_ui = !folder.terbuka_di_ui;
     }
@@ -405,9 +474,10 @@ fn gambar_item_node(
         TipeNode::FolderRoot(_) => "📁",
     };
 
-    // Hanya folder (Group) yang bisa dilipat. Node lain dengan anak (mis. pin Spline
-    // Deformer) tetap menampilkan anaknya seperti sebelumnya.
-    let bisa_dilipat = node.tipe == TipeNode::Group && !node.daftar_anak.is_empty();
+    // Folder Group & Bone yang punya child bisa dilipat (rantai parent-child Bone).
+    // Node lain dengan anak (mis. pin Spline Deformer) tetap menampilkan anaknya.
+    let bisa_dilipat = matches!(node.tipe, TipeNode::Group | TipeNode::Bone)
+        && !node.daftar_anak.is_empty();
 
     let terpilih = id_terpilih.as_deref() == Some(node.id_unik.as_str());
     let respon = ui.horizontal(|ui| {
@@ -480,8 +550,13 @@ fn gambar_item_node(
                     if baris_rect.contains(pointer_pos) {
                         let tinggi = baris_rect.height().max(1.0);
                         let rel = ((pointer_pos.y - baris_rect.top()) / tinggi).clamp(0.0, 1.0);
+                        // Bone bisa menjadi induk Bone lain (rantai FK bertingkat).
+                        let bone_bisa_induk = node.tipe == TipeNode::Bone
+                            && kategori == KategoriRoot::Bone
+                            && kategori_sumber_drag == Some(KategoriRoot::Bone);
                         let adalah_folder =
-                            matches!(node.tipe, TipeNode::Group | TipeNode::FolderRoot(_));
+                            matches!(node.tipe, TipeNode::Group | TipeNode::FolderRoot(_))
+                                || bone_bisa_induk;
 
                         let mode = if rel < 0.25 && !node_adalah_root {
                             Some(PosisiDropHierarki::SebelumTarget)
@@ -552,6 +627,14 @@ fn gambar_item_node(
     }
 
     btn_respon.context_menu(|ui| {
+        if node.tipe == TipeNode::Bone {
+            if ui.button("Rename").clicked() {
+                state_ui.mulai_rename_bone(&node.id_unik);
+                state_ui.bone_rename_aktif_hierarki = true;
+                ui.close_menu();
+            }
+            ui.separator();
+        }
         if node.tipe == TipeNode::RasterLayer {
             if ui.button("Auto Mesh").clicked() {
                 *aksi = AksiKonteksHierarki::BuatAutoMesh(node.id_unik.clone());
