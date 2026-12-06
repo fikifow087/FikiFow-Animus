@@ -11,6 +11,9 @@ use std::collections::{HashMap, HashSet};
 const WARNA_ROOT_SISTEM: Color32 = Color32::from_rgb(220, 60, 60);
 /// Emas agak gelap (DarkGoldenrod) untuk folder biasa beserta labelnya.
 const WARNA_FOLDER_EMAS: Color32 = Color32::from_rgb(184, 134, 11);
+/// Lebar kolom panah buka/tutup. Selalu dialokasikan di setiap baris (termasuk
+/// baris tanpa anak) supaya kolom mata, ikon, dan nama sejajar antar baris.
+const LEBAR_KOLOM_PANAH: f32 = 18.0;
 
 #[derive(Debug, Clone)]
 enum AksiKonteksHierarki {
@@ -481,6 +484,11 @@ fn gambar_item_node(
 
     let terpilih = id_terpilih.as_deref() == Some(node.id_unik.as_str());
     let respon = ui.horizontal(|ui| {
+        // Kolom panah buka/tutup selalu dipesan, juga untuk node tanpa anak
+        // (mis. Bone tanpa child). Kalau tidak, baris yang punya panah bergeser
+        // satu kolom sehingga saudaranya tampak beda level dan daftar di folder
+        // Bone tampak berantakan dibanding folder Character.
+        let ukuran_panah = egui::vec2(LEBAR_KOLOM_PANAH, ui.spacing().interact_size.y);
         if bisa_dilipat {
             let panah = if node.terbuka_di_ui { "▾" } else { "▸" };
             let tip = if node.terbuka_di_ui {
@@ -489,7 +497,8 @@ fn gambar_item_node(
                 "Expand folder"
             };
             if ui
-                .add(
+                .add_sized(
+                    ukuran_panah,
                     egui::Button::new(RichText::new(panah).color(WARNA_FOLDER_EMAS))
                         .small()
                         .frame(false),
@@ -499,6 +508,8 @@ fn gambar_item_node(
             {
                 node.terbuka_di_ui = !node.terbuka_di_ui;
             }
+        } else {
+            ui.allocate_exact_size(ukuran_panah, Sense::hover());
         }
         let teks_mata = if node.terlihat { "👁" } else { "🚫" };
         let respon_mata = ui.small_button(teks_mata);
