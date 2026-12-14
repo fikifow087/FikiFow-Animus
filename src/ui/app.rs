@@ -1,8 +1,8 @@
 use crate::mcp::{mulai_listener_mcp_tcp, JembatanMcp};
 use crate::model::{ModeKerja, ProyekAnimus, RiwayatAksi};
 use crate::preferensi::{
-    baca_tombol, inisialisasi_folder_preferensi, JenisTema, KonfigurasiTema, PengaturanAplikasi,
-    PenyaringTampilan,
+    baca_tombol, inisialisasi_folder_preferensi, simpan_pengaturan, JenisTema, KonfigurasiTema,
+    PengaturanAplikasi, PenyaringTampilan,
 };
 use crate::ui::dopesheet_panel::gambar_panel_dopesheet;
 use crate::ui::gl_renderer::RendererKanvasGl;
@@ -212,10 +212,20 @@ impl AplikasiAnimus {
             Ok(_) => {
                 self.state_ui
                     .tambah_log("SAVE", format!("Saved Rig to {:?}", jalur));
+                self.catat_rig_terbaru(&jalur);
                 self.jalur_file_rig_aktif = Some(jalur);
                 self.tandai_tersimpan(proyek);
             }
             Err(e) => self.state_ui.tambah_log("ERROR", e),
+        }
+    }
+
+    /// Masukkan file Rig ke daftar `Load Recent Rig` lalu simpan ke `settings.json`.
+    fn catat_rig_terbaru(&mut self, jalur: &Path) {
+        self.pengaturan.catat_rig_terbaru(jalur);
+        if let Err(e) = simpan_pengaturan(&self.akar_proyek, &self.pengaturan) {
+            self.state_ui
+                .tambah_log("ERROR", format!("Failed to save recent rig list: {e}"));
         }
     }
 
@@ -238,6 +248,7 @@ impl AplikasiAnimus {
                 // supaya layer dari file ikut di-upload & dirender.
                 self.state_ui.perlu_reset_cache_tekstur = true;
                 self.riwayat.bersihkan();
+                self.catat_rig_terbaru(jalur);
                 self.jalur_file_rig_aktif = Some(jalur.to_path_buf());
                 self.tandai_tersimpan(proyek);
                 self.state_ui
@@ -309,14 +320,14 @@ impl AplikasiAnimus {
         } else if self
             .pengaturan
             .keybinds
-            .toggle_vertices_god
+            .toggle_vertex_god
             .cocok(&ditahan, &baru)
         {
-            if self.state_ui.mode_toolbox_viewport == crate::ui::ModeToolBoxViewport::VerticesGod {
+            if self.state_ui.mode_toolbox_viewport == crate::ui::ModeToolBoxViewport::VertexGod {
                 self.state_ui.mode_toolbox_viewport = crate::ui::ModeToolBoxViewport::UniversalTransformGizmo;
                 self.state_ui.tampilkan_gizmo_transform = true;
             } else {
-                self.state_ui.mode_toolbox_viewport = crate::ui::ModeToolBoxViewport::VerticesGod;
+                self.state_ui.mode_toolbox_viewport = crate::ui::ModeToolBoxViewport::VertexGod;
                 self.state_ui.tampilkan_gizmo_transform = false;
                 self.state_vp.drag_gizmo = None;
             }
@@ -477,6 +488,51 @@ impl eframe::App for AplikasiAnimus {
                             self.muat_rig(ctx, &mut proyek);
                             ui.close_menu();
                         }
+                        // Submenu file Rig yang terakhir dibuka / disimpan (tersimpan di
+                        // Preferences/settings.json). Entri yang filenya hilang dimatikan.
+                        ui.menu_button("Load Recent Rig", |ui| {
+                            let daftar = self.pengaturan.recent_rig_files.clone();
+                            if daftar.is_empty() {
+                                ui.add_enabled(false, egui::Button::new("No recent rigs"));
+                            } else {
+                                let mut pilihan: Option<PathBuf> = None;
+                                for teks in &daftar {
+                                    let jalur = PathBuf::from(teks);
+                                    let nama = jalur
+                                        .file_name()
+                                        .map(|n| n.to_string_lossy().to_string())
+                                        .unwrap_or_else(|| teks.clone());
+                                    let ada = jalur.exists();
+                                    let respon = ui
+                                        .add_enabled(ada, egui::Button::new(nama))
+                                        .on_hover_text(if ada {
+                                            teks.clone()
+                                        } else {
+                                            format!("{teks} (file not found)")
+                                        });
+                                    if respon.clicked() {
+                                        pilihan = Some(jalur);
+                                    }
+                                }
+                                ui.separator();
+                                if ui.button("Clear Recent Rigs").clicked() {
+                                    self.pengaturan.recent_rig_files.clear();
+                                    if let Err(e) =
+                                        simpan_pengaturan(&self.akar_proyek, &self.pengaturan)
+                                    {
+                                        self.state_ui.tambah_log(
+                                            "ERROR",
+                                            format!("Failed to save recent rig list: {e}"),
+                                        );
+                                    }
+                                    ui.close_menu();
+                                }
+                                if let Some(jalur) = pilihan {
+                                    self.muat_rig_dari(&jalur, ctx, &mut proyek);
+                                    ui.close_menu();
+                                }
+                            }
+                        });
                         ui.separator();
                         if ui.button("Save Animation (.animus_anim)").clicked() {
                             if let Some(p) = rfd::FileDialog::new()

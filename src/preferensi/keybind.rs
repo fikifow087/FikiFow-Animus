@@ -292,8 +292,8 @@ pub enum AksiKeybind {
     MuatRig,
     /// Toggle Universal Transform Gizmo di Viewport.
     ToggleGizmoTransform,
-    /// Toggle mode Vertices God (deformasi/edit vertex mesh).
-    ToggleVerticesGod,
+    /// Toggle mode Vertex God (deformasi/edit vertex mesh).
+    ToggleVertexGod,
     /// Toggle tampilan & kontrol Spline Deformer.
     ToggleSplineGod,
     /// Toggle mode Bone God (membuat Bone baru langsung di Viewport).
@@ -310,7 +310,7 @@ impl AksiKeybind {
         AksiKeybind::SimpanSebagai,
         AksiKeybind::MuatRig,
         AksiKeybind::ToggleGizmoTransform,
-        AksiKeybind::ToggleVerticesGod,
+        AksiKeybind::ToggleVertexGod,
         AksiKeybind::ToggleSplineGod,
         AksiKeybind::ToggleBoneGod,
         AksiKeybind::Undo,
@@ -324,7 +324,7 @@ impl AksiKeybind {
             AksiKeybind::SimpanSebagai => "Save As",
             AksiKeybind::MuatRig => "Load",
             AksiKeybind::ToggleGizmoTransform => "Transform Gizmo",
-            AksiKeybind::ToggleVerticesGod => "Vertices God",
+            AksiKeybind::ToggleVertexGod => "Vertex God",
             AksiKeybind::ToggleSplineGod => "Spline God",
             AksiKeybind::ToggleBoneGod => "Bone God",
             AksiKeybind::Undo => "Undo",
@@ -437,7 +437,9 @@ pub struct PetaKeybind {
     pub simpan_sebagai: KeybindKombinasi,
     pub muat_rig: KeybindKombinasi,
     pub toggle_gizmo_transform: KeybindKombinasi,
-    pub toggle_vertices_god: KeybindKombinasi,
+    /// Alias lama `toggle_vertices_god` tetap dibaca dari `settings.json` versi sebelumnya.
+    #[serde(alias = "toggle_vertices_god")]
+    pub toggle_vertex_god: KeybindKombinasi,
     pub toggle_spline_god: KeybindKombinasi,
     pub toggle_bone_god: KeybindKombinasi,
     pub undo: KeybindKombinasi,
@@ -451,7 +453,7 @@ impl Default for PetaKeybind {
             simpan_sebagai: KeybindKombinasi::default(),
             muat_rig: KeybindKombinasi::default(),
             toggle_gizmo_transform: KeybindKombinasi::baru(vec![TombolKeybind::Q]),
-            toggle_vertices_god: KeybindKombinasi::baru(vec![TombolKeybind::E]),
+            toggle_vertex_god: KeybindKombinasi::baru(vec![TombolKeybind::E]),
             toggle_spline_god: KeybindKombinasi::baru(vec![TombolKeybind::R]),
             toggle_bone_god: KeybindKombinasi::baru(vec![TombolKeybind::B]),
             undo: KeybindKombinasi::baru(vec![TombolKeybind::Ctrl, TombolKeybind::Z]),
@@ -467,7 +469,7 @@ impl PetaKeybind {
             AksiKeybind::SimpanSebagai => &self.simpan_sebagai,
             AksiKeybind::MuatRig => &self.muat_rig,
             AksiKeybind::ToggleGizmoTransform => &self.toggle_gizmo_transform,
-            AksiKeybind::ToggleVerticesGod => &self.toggle_vertices_god,
+            AksiKeybind::ToggleVertexGod => &self.toggle_vertex_god,
             AksiKeybind::ToggleSplineGod => &self.toggle_spline_god,
             AksiKeybind::ToggleBoneGod => &self.toggle_bone_god,
             AksiKeybind::Undo => &self.undo,
@@ -481,7 +483,7 @@ impl PetaKeybind {
             AksiKeybind::SimpanSebagai => &mut self.simpan_sebagai,
             AksiKeybind::MuatRig => &mut self.muat_rig,
             AksiKeybind::ToggleGizmoTransform => &mut self.toggle_gizmo_transform,
-            AksiKeybind::ToggleVerticesGod => &mut self.toggle_vertices_god,
+            AksiKeybind::ToggleVertexGod => &mut self.toggle_vertex_god,
             AksiKeybind::ToggleSplineGod => &mut self.toggle_spline_god,
             AksiKeybind::ToggleBoneGod => &mut self.toggle_bone_god,
             AksiKeybind::Undo => &mut self.undo,

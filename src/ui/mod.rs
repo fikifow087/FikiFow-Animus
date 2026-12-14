@@ -38,7 +38,7 @@ pub enum ModeToolBoxViewport {
     /// Memindahkan, memutar, dan mengubah posisi/rotasi node terpilih.
     UniversalTransformGizmo,
     /// Edit vertex mesh (deformasi / edit topologi + UV).
-    VerticesGod,
+    VertexGod,
     /// Kontrol visual Spline Deformer (toggle visibilitas pin/kurva).
     SplineGod,
     /// Membuat Bone baru langsung di Viewport (Point Bone / Long Bone).
@@ -50,7 +50,7 @@ impl ModeToolBoxViewport {
     pub fn judul_tooltip(&self) -> &'static str {
         match self {
             Self::UniversalTransformGizmo => "ToolBox: Universal Transform Gizmo",
-            Self::VerticesGod => "ToolBox: Vertices God (E)",
+            Self::VertexGod => "ToolBox: Vertex God (E)",
             Self::SplineGod => "ToolBox: Spline God",
             Self::BoneGod => "ToolBox: Bone God",
         }
@@ -60,7 +60,7 @@ impl ModeToolBoxViewport {
     pub fn deskripsi_tooltip(&self) -> &'static str {
         match self {
             Self::UniversalTransformGizmo => "Move, rotate, and transform the selected layer/deformer.",
-            Self::VerticesGod => "Click & Drag to deform mesh | Ctrl + Click & Drag to edit vertex position & UV without deforming the image.",
+            Self::VertexGod => "Click & Drag to deform mesh | Ctrl + Click & Drag to edit vertex position & UV without deforming the image.",
             Self::SplineGod => "Show & control Spline Deformer.",
             Self::BoneGod => {
                 "Click empty canvas to create a Point Bone | Click & Drag to create a Long Bone\nAlt + drag the rotation ring to edit Fake Rotation, otherwise True Rotation."
@@ -123,11 +123,11 @@ pub struct StateAntarmuka {
     /// Tampilkan & kendalikan Spline Deformer (kurva/pin) di Viewport.
     /// Saat OFF, deformasi mesh tetap berlaku tetapi gizmo spline disembunyikan.
     pub tampilkan_spline_god: bool,
-    /// Indeks vertex yang sedang di-hover (mode Vertices God).
+    /// Indeks vertex yang sedang di-hover (mode Vertex God).
     pub vertex_hover_mesh: Option<usize>,
-    /// Indeks vertex yang sedang di-drag (mode Vertices God).
+    /// Indeks vertex yang sedang di-drag (mode Vertex God).
     pub vertex_drag_mesh: Option<usize>,
-    /// Drag Ctrl+Left Vertices God: edit posisi awal + UV tanpa mendeformasi gambar.
+    /// Drag Ctrl+Left Vertex God: edit posisi awal + UV tanpa mendeformasi gambar.
     pub vertex_drag_edit_topologi: bool,
     /// Snapshot posisi awal drag vertex (posisi_awal, posisi_saat_ini, uv) untuk hitung delta/UV.
     pub vertex_drag_snapshot: Option<VertexDragSnapshot>,
@@ -153,7 +153,7 @@ pub struct StateAntarmuka {
     pub bone_rename_aktif_hierarki: bool,
 }
 
-/// Snapshot kondisi vertex saat drag Vertices God dimulai.
+/// Snapshot kondisi vertex saat drag Vertex God dimulai.
 #[derive(Debug, Clone)]
 pub struct VertexDragSnapshot {
     pub id_layer: String,

@@ -502,8 +502,8 @@ pub fn gambar_viewport(
         }
     }
 
-    // Vertices God: update drag vertex (deformasi biasa / edit topologi+UV).
-    if primary_down && state_ui.mode_toolbox_viewport == ModeToolBoxViewport::VerticesGod {
+    // Vertex God: update drag vertex (deformasi biasa / edit topologi+UV).
+    if primary_down && state_ui.mode_toolbox_viewport == ModeToolBoxViewport::VertexGod {
         if let (Some(snap), Some(pos_ptr)) = (state_ui.vertex_drag_snapshot.clone(), pointer_pos) {
             if let Some(node) = proyek.folder_character.cari_node(&snap.id_layer).cloned() {
                 let lokal_awal = crate::model::pemilihan::dunia_ke_lokal(&node, snap.pointer_dunia_awal);
@@ -976,10 +976,10 @@ pub fn gambar_viewport(
             state_vp.dunia_ke_layar(pusat_vp, p)
         };
 
-        // Wireframe Mesh hanya tampil saat mode Vertices God / Weight Paint,
+        // Wireframe Mesh hanya tampil saat mode Vertex God / Weight Paint,
         // supaya tidak menutupi tekstur layer saat mode lain aktif.
         let tampilkan_wireframe = state_ui.alat_aktif == AlatViewport::WeightPaint
-            || state_ui.mode_toolbox_viewport == ModeToolBoxViewport::VerticesGod;
+            || state_ui.mode_toolbox_viewport == ModeToolBoxViewport::VertexGod;
         if let (true, Some(mesh)) = (tampilkan_wireframe, mesh_opt) {
             let terpilih = state_ui_terpilih(proyek, &node.id_unik);
             let warna_kawat = Color32::from_rgba_unmultiplied(
@@ -1030,11 +1030,11 @@ pub fn gambar_viewport(
             }
 
             // Visualisasi titik vertex / Weight Paint.
-            // Vertices God: handle vertex digambar oleh overlay khusus (dengan hover/drag).
+            // Vertex God: handle vertex digambar oleh overlay khusus (dengan hover/drag).
             let tampilkan_titik_vertex = state_ui.alat_aktif == AlatViewport::WeightPaint
-                || (terpilih && state_ui.mode_toolbox_viewport == ModeToolBoxViewport::VerticesGod);
+                || (terpilih && state_ui.mode_toolbox_viewport == ModeToolBoxViewport::VertexGod);
             if tampilkan_titik_vertex
-                && state_ui.mode_toolbox_viewport != ModeToolBoxViewport::VerticesGod
+                && state_ui.mode_toolbox_viewport != ModeToolBoxViewport::VertexGod
             {
                 for v in &mesh.daftar_vertex {
                     let p_layar = hitung_posisi_vertex(v.posisi_saat_ini);
@@ -1093,10 +1093,10 @@ pub fn gambar_viewport(
         state_vp.semua_tekstur_siap = false;
     }
 
-    // Vertices God overlay: titik vertex layer terpilih + hover highlight.
-    if state_ui.mode_toolbox_viewport == ModeToolBoxViewport::VerticesGod {
+    // Vertex God overlay: titik vertex layer terpilih + hover highlight.
+    if state_ui.mode_toolbox_viewport == ModeToolBoxViewport::VertexGod {
         if let Some(id_layer) =
-            layer_target_vertices_god(proyek, state_vp, pusat_vp, pointer_pos)
+            layer_target_vertex_god(proyek, state_vp, pusat_vp, pointer_pos)
         {
             if let (Some(node), Some(mesh)) = (
                 proyek.folder_character.cari_node(&id_layer).cloned(),
@@ -1242,7 +1242,7 @@ pub fn gambar_viewport(
     // Input pointer sudah dibaca di awal frame (dipakai juga oleh Universal Transform Gizmo).
     let hover_pos_vp = respon_vp.hover_pos();
 
-    let mode_vertices_god = state_ui.mode_toolbox_viewport == ModeToolBoxViewport::VerticesGod;
+    let mode_vertex_god = state_ui.mode_toolbox_viewport == ModeToolBoxViewport::VertexGod;
 
     if !primary_down {
         state_vp.titik_warp_sedang_diseret = None;
@@ -1252,16 +1252,16 @@ pub fn gambar_viewport(
         state_ui.vertex_drag_snapshot = None;
         state_ui.vertex_drag_edit_topologi = false;
     } else if primary_pressed
-        && mode_vertices_god
+        && mode_vertex_god
         && respon_vp.hovered()
         && state_vp.drag_gizmo.is_none()
     {
-        // Vertices God: hit-test vertex pada layer mesh target (terpilih atau
+        // Vertex God: hit-test vertex pada layer mesh target (terpilih atau
         // layer mesh terdekat dari kursor).
         state_ui.vertex_hover_mesh = None;
         if let Some(pos_ptr) = pointer_pos {
             if let Some(id_layer) =
-                layer_target_vertices_god(proyek, state_vp, pusat_vp, pointer_pos)
+                layer_target_vertex_god(proyek, state_vp, pusat_vp, pointer_pos)
             {
                 if let Some(mesh) = proyek.peta_mesh.get(&id_layer).cloned() {
                     // Hitung posisi layar tiap vertex (pakai transform node + deformasi aktif).
@@ -1317,7 +1317,7 @@ pub fn gambar_viewport(
         )
         && state_vp.drag_gizmo.is_none()
         && state_vp.drag_reposisi_pin.is_none()
-        && !mode_vertices_god
+        && !mode_vertex_god
         && !mode_bone_god
     {
         if let Some(pos_ptr) = pointer_pos {
@@ -1748,7 +1748,7 @@ pub fn gambar_viewport(
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 ui.vertical(|ui| {
                     let ringkasan_gizmo = pengaturan.keybinds.toggle_gizmo_transform.ringkasan();
-                    let ringkasan_vertices = pengaturan.keybinds.toggle_vertices_god.ringkasan();
+                    let ringkasan_vertices = pengaturan.keybinds.toggle_vertex_god.ringkasan();
                     let ringkasan_spline = pengaturan.keybinds.toggle_spline_god.ringkasan();
 
                     let tombol_toolbox = |ui: &mut egui::Ui,
@@ -1813,15 +1813,15 @@ pub fn gambar_viewport(
                         }
                     }
 
-                    // 2) Vertices God
-                    let aktif_vertices = state_ui.mode_toolbox_viewport == ModeToolBoxViewport::VerticesGod;
+                    // 2) Vertex God
+                    let aktif_vertices = state_ui.mode_toolbox_viewport == ModeToolBoxViewport::VertexGod;
                     let tooltip_vertices = if ringkasan_vertices.is_empty() {
-                        ModeToolBoxViewport::VerticesGod.tooltip_lengkap()
+                        ModeToolBoxViewport::VertexGod.tooltip_lengkap()
                     } else {
                         format!(
-                            "ToolBox: Vertices God ({})\n{}",
+                            "ToolBox: Vertex God ({})\n{}",
                             ringkasan_vertices,
-                            ModeToolBoxViewport::VerticesGod.deskripsi_tooltip()
+                            ModeToolBoxViewport::VertexGod.deskripsi_tooltip()
                         )
                     };
                     let respon_vertices = tombol_toolbox(ui, aktif_vertices, tooltip_vertices, &|p, pusat, warna| {
@@ -1838,11 +1838,11 @@ pub fn gambar_viewport(
                         }
                     });
                     if respon_vertices.clicked() {
-                        if state_ui.mode_toolbox_viewport == ModeToolBoxViewport::VerticesGod {
+                        if state_ui.mode_toolbox_viewport == ModeToolBoxViewport::VertexGod {
                             state_ui.mode_toolbox_viewport = ModeToolBoxViewport::UniversalTransformGizmo;
                             state_ui.tampilkan_gizmo_transform = true;
                         } else {
-                            state_ui.mode_toolbox_viewport = ModeToolBoxViewport::VerticesGod;
+                            state_ui.mode_toolbox_viewport = ModeToolBoxViewport::VertexGod;
                             state_ui.tampilkan_gizmo_transform = false;
                             state_vp.drag_gizmo = None;
                         }
@@ -2086,13 +2086,13 @@ fn layer_mesh_terlihat_dari(proyek: &ProyekAnimus, root: Option<&str>) -> Vec<St
     hasil
 }
 
-/// Menentukan layer target untuk mode Vertices God.
+/// Menentukan layer target untuk mode Vertex God.
 ///
 /// Urutan prioritas: layer terpilih bila punya Mesh → layer mesh terdekat dari
 /// kursor (seperti Live2D, memudahkan memilih layer yang terlihat) → layer mesh
 /// pertama yang terlihat. Fallback ini penting karena item yang dipilih di
 /// Hierarchy bisa berupa Group/FolderRoot yang tidak punya Mesh sendiri.
-fn layer_target_vertices_god(
+fn layer_target_vertex_god(
     proyek: &ProyekAnimus,
     state_vp: &StateViewport,
     pusat_vp: Pos2,
@@ -2733,9 +2733,9 @@ mod tests {
     }
 
     /// Regresi: bila yang dipilih di Hierarchy adalah Group (tanpa Mesh),
-    /// Vertices God harus memakai layer mesh di dalam grup tersebut.
+    /// Vertex God harus memakai layer mesh di dalam grup tersebut.
     #[test]
-    fn uji_vertices_god_target_fallback_grup() {
+    fn uji_vertex_god_target_fallback_grup() {
         use crate::model::DataMesh;
 
         let mut proyek = ProyekAnimus::baru("Fallback Test");
@@ -2767,7 +2767,7 @@ mod tests {
         proyek.id_terpilih = Some("Grup Rambut".to_string());
 
         let state_vp = StateViewport::default();
-        let target = layer_target_vertices_god(&proyek, &state_vp, Pos2::ZERO, None);
+        let target = layer_target_vertex_god(&proyek, &state_vp, Pos2::ZERO, None);
         assert_eq!(
             target.as_deref(),
             Some("Rambut Depan"),
@@ -2775,9 +2775,9 @@ mod tests {
         );
     }
 
-    /// Regresi: mode Vertices God harus bisa men-drag vertex mesh layer terpilih.
+    /// Regresi: mode Vertex God harus bisa men-drag vertex mesh layer terpilih.
     #[test]
-    fn uji_vertices_god_drag_mendeformasi_vertex() {
+    fn uji_vertex_god_drag_mendeformasi_vertex() {
         use crate::model::{DataMesh, SegitigaMesh, VertexMesh};
 
         let mut proyek = ProyekAnimus::baru("Vertex Test");
@@ -2811,7 +2811,7 @@ mod tests {
         proyek.id_terpilih = Some("Layer Uji".to_string());
 
         let mut state_ui = StateAntarmuka::default();
-        state_ui.mode_toolbox_viewport = ModeToolBoxViewport::VerticesGod;
+        state_ui.mode_toolbox_viewport = ModeToolBoxViewport::VertexGod;
         state_ui.tampilkan_gizmo_transform = false;
         let mut state_vp = StateViewport::default();
         let mut pengaturan = PengaturanAplikasi::default();

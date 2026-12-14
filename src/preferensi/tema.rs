@@ -141,6 +141,9 @@ pub struct PengaturanAplikasi {
     /// Opasitas garis guides (0.0..=1.0).
     #[serde(default = "default_opasitas_guides")]
     pub opasitas_guides: f32,
+    /// Daftar path `.animus_rig` terakhir yang dibuka / disimpan (menu `Load Recent Rig`).
+    #[serde(default)]
+    pub recent_rig_files: Vec<String>,
 }
 
 impl Default for PengaturanAplikasi {
@@ -160,14 +163,29 @@ impl Default for PengaturanAplikasi {
             warna_mesh_outline_pin: default_warna_mesh_outline_pin(),
             warna_guides: default_warna_guides(),
             opasitas_guides: default_opasitas_guides(),
+            recent_rig_files: Vec::new(),
         }
     }
 }
 
 impl PengaturanAplikasi {
+    /// Batas jumlah file Rig terbaru yang disimpan untuk menu `Load Recent Rig`.
+    pub const BATAS_RIG_TERBARU: usize = 10;
+
     /// Ringkasan pilihan grafis untuk UI & log, mis. `DirectX 12.0`.
     pub fn ringkasan(&self) -> String {
         format!("{} {}", self.api_grafis.label(), self.versi_api)
+    }
+
+    /// Catat file Rig yang baru dibuka / disimpan ke urutan paling depan.
+    ///
+    /// Path yang sudah ada dipindah ke depan (tanpa duplikat) dan daftar dipotong
+    /// ke [`Self::BATAS_RIG_TERBARU`] entri.
+    pub fn catat_rig_terbaru(&mut self, jalur: &Path) {
+        let teks = jalur.to_string_lossy().to_string();
+        self.recent_rig_files.retain(|p| p != &teks);
+        self.recent_rig_files.insert(0, teks);
+        self.recent_rig_files.truncate(Self::BATAS_RIG_TERBARU);
     }
 
     /// Kembalikan seluruh warna mesh & guides ke nilai bawaan.
@@ -403,6 +421,34 @@ mod tests_warna_viewport {
         assert_eq!(p.warna_mesh_inline_pin, [80, 200, 255, 255]);
         assert_eq!(p.warna_guides, [0, 180, 255]);
         assert!((p.opasitas_guides - 0.65).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn uji_rig_terbaru_dedupe_dan_batas() {
+        let mut p = PengaturanAplikasi::default();
+        for i in 0..12 {
+            p.catat_rig_terbaru(Path::new(&format!("C:/rig/karakter{i}.animus_rig")));
+        }
+        assert_eq!(p.recent_rig_files.len(), PengaturanAplikasi::BATAS_RIG_TERBARU);
+        assert_eq!(p.recent_rig_files[0], "C:/rig/karakter11.animus_rig");
+
+        // Path lama dipindah ke depan, bukan diduplikasi.
+        p.catat_rig_terbaru(Path::new("C:/rig/karakter5.animus_rig"));
+        assert_eq!(p.recent_rig_files[0], "C:/rig/karakter5.animus_rig");
+        assert_eq!(
+            p.recent_rig_files
+                .iter()
+                .filter(|s| *s == "C:/rig/karakter5.animus_rig")
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn uji_settings_lama_tanpa_daftar_rig_terbaru() {
+        let json = r#"{ "tema_aktif": "Light" }"#;
+        let p: PengaturanAplikasi = serde_json::from_str(json).unwrap();
+        assert!(p.recent_rig_files.is_empty());
     }
 
     #[test]
