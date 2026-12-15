@@ -495,6 +495,121 @@ mod tests {
     }
 
     #[test]
+    fn uji_kuas_weight_strength_penuh_mengisi_seluruh_inti() {
+        use crate::model::{SegitigaMesh, VertexMesh};
+        let buat_vertex = |x: f32| VertexMesh {
+            posisi_awal: [x, 0.0],
+            posisi_saat_ini: [x, 0.0],
+            uv: [0.5, 0.5],
+            adalah_outline: false,
+            adalah_batas_siluet: false,
+            bobot_tulang: Default::default(),
+        };
+        // Radius 100: inti 0..=75, cincin tepi 75..=100.
+        let mut mesh = DataMesh {
+            id_layer: "Teeth Top".to_string(),
+            lebar_layer: 400.0,
+            tinggi_layer: 100.0,
+            parameter: Default::default(),
+            daftar_vertex: vec![
+                buat_vertex(0.0),
+                buat_vertex(60.0),
+                buat_vertex(75.0),
+                buat_vertex(87.5),
+                buat_vertex(100.0),
+            ],
+            daftar_segitiga: Vec::<SegitigaMesh>::new(),
+            spline_mesh_linker_ke: None,
+        };
+
+        hitung_bobot_vertex(&mut mesh, "B - Uji", [0.0, 0.0], 100.0, 1.0, true);
+        let bobot: Vec<f32> = mesh
+            .daftar_vertex
+            .iter()
+            .map(|v| v.bobot_tulang["B - Uji"])
+            .collect();
+        // Pusat, 60%, dan batas inti 75% semuanya langsung 1.0.
+        assert!((bobot[0] - 1.0).abs() < 1e-3, "pusat: {}", bobot[0]);
+        assert!((bobot[1] - 1.0).abs() < 1e-3, "60%: {}", bobot[1]);
+        assert!((bobot[2] - 1.0).abs() < 1e-3, "batas inti: {}", bobot[2]);
+        // Tengah cincin tepi: smoothstep(0.5) = 0.5 -> delta 0.5.
+        assert!((bobot[3] - 0.5).abs() < 1e-3, "cincin tepi: {}", bobot[3]);
+        // Tepat di tepi kuas: tidak mendapat bobot.
+        assert!(bobot[4].abs() < 1e-6, "tepi kuas: {}", bobot[4]);
+    }
+
+    #[test]
+    fn uji_kuas_weight_strength_sebagian_dan_subtract() {
+        use crate::model::{SegitigaMesh, VertexMesh};
+        let mut mesh = DataMesh {
+            id_layer: "Teeth Top".to_string(),
+            lebar_layer: 100.0,
+            tinggi_layer: 100.0,
+            parameter: Default::default(),
+            daftar_vertex: vec![
+                VertexMesh {
+                    posisi_awal: [0.0, 0.0],
+                    posisi_saat_ini: [0.0, 0.0],
+                    uv: [0.5, 0.5],
+                    adalah_outline: false,
+                    adalah_batas_siluet: false,
+                    bobot_tulang: Default::default(),
+                },
+                VertexMesh {
+                    posisi_awal: [90.0, 0.0],
+                    posisi_saat_ini: [90.0, 0.0],
+                    uv: [0.5, 0.5],
+                    adalah_outline: false,
+                    adalah_batas_siluet: false,
+                    bobot_tulang: Default::default(),
+                },
+            ],
+            daftar_segitiga: Vec::<SegitigaMesh>::new(),
+            spline_mesh_linker_ke: None,
+        };
+
+        // Strength 0.4: pusat (dalam inti) = 0.4; 90% radius = 0.4 × smoothstep sisa.
+        hitung_bobot_vertex(&mut mesh, "B - Uji", [0.0, 0.0], 100.0, 0.4, true);
+        let pusat = mesh.daftar_vertex[0].bobot_tulang["B - Uji"];
+        let tepi = mesh.daftar_vertex[1].bobot_tulang["B - Uji"];
+        assert!((pusat - 0.4).abs() < 1e-3, "strength sebagian di inti: {pusat}");
+        assert!(tepi > 0.0 && tepi < 0.4, "falloff di cincin tepi: {tepi}");
+
+        // Add berulang tidak boleh melewati 1.0.
+        hitung_bobot_vertex(&mut mesh, "B - Uji", [0.0, 0.0], 100.0, 1.0, true);
+        assert!((mesh.daftar_vertex[0].bobot_tulang["B - Uji"] - 1.0).abs() < 1e-6);
+
+        // Subtract strength 1.0 mengosongkan inti dan tidak turun di bawah 0.0.
+        hitung_bobot_vertex(&mut mesh, "B - Uji", [0.0, 0.0], 100.0, 1.0, false);
+        hitung_bobot_vertex(&mut mesh, "B - Uji", [0.0, 0.0], 100.0, 1.0, false);
+        assert!(mesh.daftar_vertex[0].bobot_tulang["B - Uji"].abs() < 1e-6);
+    }
+
+    #[test]
+    fn uji_skinning_bobot_penuh_kaku_tanpa_shear() {
+        // Satu bone diputar 90°; dua titik dengan bobot 1.0 harus berputar kaku:
+        // jarak dan sudut relatif antar-titik tidak berubah (tidak ada shear).
+        let mut bone = DataBone::baru("B - Kaku".to_string(), [10.0, -20.0], 100.0, 0.0);
+        bone.rotasi_lokal_derajat = 90.0;
+        let poses = bangun_pose_skinning(&[bone]);
+        let bobot = std::collections::HashMap::from([("B - Kaku".to_string(), 1.0)]);
+        let a = [0.0, -10.0];
+        let b = [30.0, -50.0];
+        let a2 = deformasi_titik_oleh_bone(a, &bobot, &poses);
+        let b2 = deformasi_titik_oleh_bone(b, &bobot, &poses);
+
+        let jarak = |p: [f32; 2], q: [f32; 2]| ((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2)).sqrt();
+        let jarak_awal = jarak(a, b);
+        let jarak_akhir = jarak(a2, b2);
+        assert!((jarak_awal - jarak_akhir).abs() < 1e-3, "jarak berubah: {jarak_awal} -> {jarak_akhir}");
+        // Vektor relatif juga harus berputar tepat 90° searah jarum jam.
+        let rel_awal = [b[0] - a[0], b[1] - a[1]];
+        let rel_akhir = [b2[0] - a2[0], b2[1] - a2[1]];
+        assert!((rel_akhir[0] + rel_awal[1]).abs() < 1e-3, "x tidak berputar kaku: {rel_akhir:?}");
+        assert!((rel_akhir[1] - rel_awal[0]).abs() < 1e-3, "y tidak berputar kaku: {rel_akhir:?}");
+    }
+
+    #[test]
     fn uji_fk_topologis_child_dibuat_lebih_dulu() {
         let mut anak = DataBone::baru("B - Child".to_string(), [0.0, 0.0], 50.0, 0.0);
         anak.id_bone_induk = Some("B - Root".to_string());
@@ -510,12 +625,22 @@ mod tests {
     }
 }
 
+/// Porsi radius kuas Weight Paint yang menjadi **inti penuh**.
+/// Di dalam inti, Strength 1.0 langsung memberi bobot 1.0 (tanpa falloff);
+/// falloff halus hanya berlaku di cincin luar inti sampai tepi kuas.
+pub const PORSI_INTI_KUAS_WEIGHT: f32 = 0.75;
+
 /// Menghitung / mengaplikasikan kuas Weight Paint dari sebuah Bone ke titik-titik Vertex pada Mesh.
 ///
 /// `pusat_kuas` dan radius harus berada di **koordinat lokal layer** yang sama
 /// dengan posisi vertex. Jarak diukur dari `posisi_awal` (rest/bind pose),
 /// karena bobot melekat pada vertex rest — bukan posisi yang sedang
 /// terdeformasi manual lewat Vertex God.
+///
+/// Kuas terdiri dari dua zona:
+/// - **Inti** (`0 ..= 0.75 × radius`): `delta = kekuatan` (Strength 1.0 = bobot penuh).
+/// - **Cincin tepi** (`0.75 × radius .. radius`): `delta = kekuatan × falloff halus`
+///   (smoothstep, turun sampai 0 di tepi kuas).
 pub fn hitung_bobot_vertex(
     mesh: &mut DataMesh,
     id_bone: &str,
@@ -525,13 +650,22 @@ pub fn hitung_bobot_vertex(
     tambah: bool,
 ) {
     let r = radius_kuas.max(1.0);
+    let jari_inti = r * PORSI_INTI_KUAS_WEIGHT;
+    let lebar_tepi = (r - jari_inti).max(1e-3);
+    let kekuatan = kekuatan.clamp(0.0, 1.0);
     for vertex in &mut mesh.daftar_vertex {
         let dx = vertex.posisi_awal[0] - pusat_kuas[0];
         let dy = vertex.posisi_awal[1] - pusat_kuas[1];
         let jarak = (dx * dx + dy * dy).sqrt();
         if jarak <= r {
-            let falloff = 1.0 - (jarak / r);
-            let delta = kekuatan.clamp(0.0, 1.0) * falloff;
+            let bobot_zona = if jarak <= jari_inti {
+                1.0
+            } else {
+                // Smoothstep: 1 di batas inti, 0 di tepi kuas.
+                let t = ((jarak - jari_inti) / lebar_tepi).clamp(0.0, 1.0);
+                1.0 - t * t * (3.0 - 2.0 * t)
+            };
+            let delta = kekuatan * bobot_zona;
             let entri = vertex.bobot_tulang.entry(id_bone.to_string()).or_insert(0.0);
             if tambah {
                 *entri = (*entri + delta).clamp(0.0, 1.0);

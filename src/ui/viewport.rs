@@ -4,7 +4,7 @@ use crate::model::{
     hitung_fk_rantai, hitung_ik_dua_tulang, mode_di_titik, pilih_layer_di_titik,
     posisi_lokal_ke_dunia, sudut_terhadap, terapkan_drag_gizmo, titik_di_dalam_kanvas, DragGizmo,
     DataMesh, GeometriGizmo, ModeDragGizmo, ModeKinematika, NodeHierarki,
-    ProyekAnimus, RiwayatAksi, SnapGizmo, TipeNode, VertexMesh, PANJANG_BONE_MAKS,
+    ProyekAnimus, RiwayatAksi, SegitigaMesh, SnapGizmo, TipeNode, VertexMesh, PANJANG_BONE_MAKS,
 };
 use crate::preferensi::{JenisTema, KonfigurasiTema, PengaturanAplikasi, PenyaringTampilan};
 use crate::ui::gl_renderer::{
@@ -777,6 +777,7 @@ pub fn gambar_viewport(
                         if tri.indeks[0] < cmd.vertices.len()
                             && tri.indeks[1] < cmd.vertices.len()
                             && tri.indeks[2] < cmd.vertices.len()
+                            && segitiga_untuk_render_tekstur(mesh, tri)
                         {
                             cmd.indices.push(tri.indeks[0] as u32);
                             cmd.indices.push(tri.indeks[1] as u32);
@@ -857,6 +858,7 @@ pub fn gambar_viewport(
                             if tri.indeks[0] < egui_mesh.vertices.len()
                                 && tri.indeks[1] < egui_mesh.vertices.len()
                                 && tri.indeks[2] < egui_mesh.vertices.len()
+                                && segitiga_untuk_render_tekstur(mesh, tri)
                             {
                                 egui_mesh.add_triangle(
                                     tri.indeks[0] as u32,
@@ -2359,6 +2361,25 @@ pub fn warna_bobot(bobot: f32) -> Color32 {
     Color32::from_rgb(255, 0, 0)
 }
 
+/// Apakah segitiga ini digambar pada tekstur mesh.
+///
+/// Segitiga yang menyentuh cincin **outline-expand** hanyalah skirt di luar
+/// siluet art: digambar, ia melukis texel tepi ter-clamp sebagai pita di luar
+/// bentuk saat mesh berputar. Bentuk art sudah tertutup penuh oleh segitiga
+/// cincin siluet + interior, jadi skirt dibuang. Mesh lama tanpa penanda
+/// siluet sama sekali tetap digambar utuh (fallback).
+fn segitiga_untuk_render_tekstur(mesh: &DataMesh, tri: &SegitigaMesh) -> bool {
+    let ada_siluet = mesh.daftar_vertex.iter().any(|v| v.adalah_batas_siluet);
+    if !ada_siluet {
+        return true;
+    }
+    !tri.indeks.iter().any(|&i| {
+        mesh.daftar_vertex
+            .get(i)
+            .map_or(false, |v| v.adalah_outline)
+    })
+}
+
 /// Jepit posisi render TEKSTUR ke rect gambar untuk vertex yang belum diubah
 /// manual (`saat_ini == awal`) tetapi posisi rest-nya di luar rect — yaitu
 /// cincin siluet/outline-expand. Tanpa penjepitan, segitiga skirt melukis
@@ -2382,28 +2403,21 @@ fn clamp_posisi_render_tekstur(
 
 /// UV render satu vertex mesh.
 ///
-/// Mesh lama menyimpan UV yang di-clamp ke 0..=1; vertex cincin siluet yang
-/// posisinya di luar rect gambar menjadi terjepit tepat di batas, sehingga
-/// texel tepi melar keluar bentuk (fringe) saat tekstur digambar lewat mesh.
-/// Untuk vertex seperti itu saja, UV dihitung ulang dari posisi rest tanpa
-/// clamp; UV lain (termasuk hasil edit) dipertahankan apa adanya.
+/// Vertex yang belum diedit dengan posisi rest di luar rect gambar dijepit
+/// posisinya ke rect oleh `clamp_posisi_render_tekstur`. UV-nya wajib ikut
+/// dijepit ke 0..=1 agar pemetaan tekstur tetap sama dengan quad statis:
+/// UV ekstrapolasi (< 0 / > 1) pada posisi terjepit mengompresi tekstur di
+/// tepi dan membuat art menyusut/penyok saat mesh berputar.
+/// UV lain (termasuk vertex yang diedit manual) dipertahankan apa adanya.
 fn uv_render_vertex(v: &VertexMesh, mesh: &DataMesh) -> [f32; 2] {
-    let hitung = [
-        v.posisi_awal[0] / mesh.lebar_layer.max(1.0) + 0.5,
-        v.posisi_awal[1] / mesh.tinggi_layer.max(1.0) + 0.5,
-    ];
-    [
-        if (v.uv[0] == 0.0 && hitung[0] < 0.0) || (v.uv[0] == 1.0 && hitung[0] > 1.0) {
-            hitung[0]
-        } else {
-            v.uv[0]
-        },
-        if (v.uv[1] == 0.0 && hitung[1] < 0.0) || (v.uv[1] == 1.0 && hitung[1] > 1.0) {
-            hitung[1]
-        } else {
-            v.uv[1]
-        },
-    ]
+    let w = mesh.lebar_layer.max(1.0) * 0.5;
+    let h = mesh.tinggi_layer.max(1.0) * 0.5;
+    let di_luar = v.posisi_awal[0].abs() > w || v.posisi_awal[1].abs() > h;
+    if di_luar && v.posisi_saat_ini == v.posisi_awal {
+        [v.uv[0].clamp(0.0, 1.0), v.uv[1].clamp(0.0, 1.0)]
+    } else {
+        v.uv
+    }
 }
 
 /// Faktor lebar pangkal tulang **Fake Rotation**: penuh seperti tampilan lama,
@@ -2920,6 +2934,41 @@ mod tests {
     }
 
     #[test]
+    fn uji_segitiga_render_tekstur_buang_skirt_outline() {
+        fn vts(outline: bool, siluet: bool) -> crate::model::VertexMesh {
+            crate::model::VertexMesh {
+                posisi_awal: [0.0, 0.0],
+                posisi_saat_ini: [0.0, 0.0],
+                uv: [0.5, 0.5],
+                adalah_outline: outline,
+                adalah_batas_siluet: siluet,
+                bobot_tulang: Default::default(),
+            }
+        }
+        // Indeks: 0 outline-expand, 1 siluet, 2 interior.
+        let mesh = crate::model::DataMesh {
+            id_layer: "Uji".to_string(),
+            lebar_layer: 60.0,
+            tinggi_layer: 13.0,
+            parameter: Default::default(),
+            daftar_vertex: vec![vts(true, false), vts(false, true), vts(false, false)],
+            daftar_segitiga: Vec::new(),
+            spline_mesh_linker_ke: None,
+        };
+        let skirt = crate::model::SegitigaMesh { indeks: [0, 1, 2] };
+        let badan = crate::model::SegitigaMesh { indeks: [1, 2, 1] };
+        assert!(!segitiga_untuk_render_tekstur(&mesh, &skirt), "skirt outline dibuang");
+        assert!(segitiga_untuk_render_tekstur(&mesh, &badan), "badan siluet digambar");
+
+        // Mesh lama tanpa penanda siluet: semua segitiga dipertahankan.
+        let mesh_lama = crate::model::DataMesh {
+            daftar_vertex: vec![vts(true, false), vts(false, false), vts(false, false)],
+            ..mesh.clone()
+        };
+        assert!(segitiga_untuk_render_tekstur(&mesh_lama, &skirt));
+    }
+
+    #[test]
     fn uji_clamp_posisi_render_tekstur() {
         // Vertex outline-expand belum diedit: dijepit ke tepi rect 60x13.
         assert_eq!(
@@ -2944,11 +2993,11 @@ mod tests {
     }
 
     #[test]
-    fn uji_uv_render_vertex_di_luar_rect_tanpa_clamp_dan_alpha_nol() {
-        // Regresi fringe Teeth Top: vertex siluet di luar rect (y=-7.44 dari
-        // tinggi 13) dengan UV lama ter-clamp ke v=0 harus memakai UV hitung
-        // ulang (<0). Alpha TIDAK dibuat 0: vertex batas yang alfa-0 membuat
-        // gradien mengaburkan seluruh tepi saat mesh terdeformasi.
+    fn uji_uv_render_vertex_di_luar_rect_ikut_dijepit() {
+        // Regresi penyok Teeth Top: vertex siluet di luar rect (y=-7.44 dari
+        // tinggi 13) dijepit posisinya ke y=-6.5, jadi UV-nya juga harus
+        // ter-clamp 0..=1 (bukan ekstrapolasi negatif) agar tekstur tidak
+        // terkompresi dan art tidak menyusut saat mesh berputar.
         let mesh = crate::model::DataMesh {
             id_layer: "Teeth Top".to_string(),
             lebar_layer: 60.0,
@@ -2967,10 +3016,34 @@ mod tests {
             bobot_tulang: Default::default(),
         };
         let uv = uv_render_vertex(&v, &mesh);
-        assert!(uv[1] < 0.0, "v harus diextrapolasi < 0, dapat {uv:?}");
+        assert_eq!(uv, [0.061, 0.0], "UV vertex terjepit harus 0..=1");
+
+        // Pemetaan UV cocok dengan quad statis: UV dihitung dari posisi
+        // terjepit sama dengan UV render.
+        let pos_jepit = clamp_posisi_render_tekstur(v.posisi_saat_ini, v.posisi_awal, 60.0, 13.0);
+        let uv_dari_pos_jepit = [
+            pos_jepit[0] / 60.0 + 0.5,
+            pos_jepit[1] / 13.0 + 0.5,
+        ];
+        assert!((uv[0] - uv_dari_pos_jepit[0]).abs() < 1e-3);
+        assert!((uv[1] - uv_dari_pos_jepit[1]).abs() < 1e-3);
+
+        // Vertex kiri di luar rect: u ikut ter-clamp ke 0.
+        v.posisi_awal = [-30.85, -2.78];
+        v.posisi_saat_ini = [-30.85, -2.78];
+        v.uv = [0.0, 0.287];
+        let uv = uv_render_vertex(&v, &mesh);
+        assert_eq!(uv, [0.0, 0.287]);
+
+        // Vertex yang diedit manual keluar rect: posisi & UV dihormati.
+        v.posisi_saat_ini = [-45.0, -20.0];
+        v.uv = [0.061, -0.05];
+        let uv = uv_render_vertex(&v, &mesh);
+        assert_eq!(uv, [0.061, -0.05]);
 
         // Vertex dalam rect dengan UV edit khusus tetap dipertahankan.
         v.posisi_awal = [0.0, 0.0];
+        v.posisi_saat_ini = [0.0, 0.0];
         v.uv = [0.25, 0.75];
         let uv = uv_render_vertex(&v, &mesh);
         assert_eq!(uv, [0.25, 0.75]);
