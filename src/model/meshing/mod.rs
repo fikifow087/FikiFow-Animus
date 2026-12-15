@@ -285,10 +285,10 @@ fn buat_vertex(
 
 /// Konversi koordinat lokal layer → UV (0..1) untuk sampling tekstur.
 fn uv_lokal(p: [f32; 2], lebar: f32, tinggi: f32) -> [f32; 2] {
-    [
-        ((p[0] / lebar) + 0.5).clamp(0.0, 1.0),
-        ((p[1] / tinggi) + 0.5).clamp(0.0, 1.0),
-    ]
+    // Sengaja TANPA clamp 0..=1: vertex cincin batas siluet/outline-expand di
+    // luar rect gambar harus mengextrapolasi UV melewati tepi agar sampling
+    // jatuh ke margin transparan, bukan melar mengikuti texel tepi ter-clamp.
+    [(p[0] / lebar.max(1.0)) + 0.5, (p[1] / tinggi.max(1.0)) + 0.5]
 }
 
 #[cfg(test)]
@@ -338,6 +338,17 @@ mod tests {
             tinggi: mh,
             alfa,
         }
+    }
+
+    #[test]
+    fn uji_uv_tidak_di_clamp_untuk_vertex_di_luar_rect() {
+        // Regresi fringe: vertex siluet di luar rect (expand) harus punya UV
+        // di luar 0..=1 agar sampling jatuh ke margin transparan.
+        let uv = uv_lokal([-30.74, -7.44], 60.0, 13.0);
+        assert!(uv[0] < 0.0, "u di luar rect harus negatif, dapat {uv:?}");
+        assert!(uv[1] < 0.0, "v di luar rect harus negatif, dapat {uv:?}");
+        // Titik di dalam & pusat tetap seperti sebelumnya.
+        assert_eq!(uv_lokal([0.0, 0.0], 60.0, 13.0), [0.5, 0.5]);
     }
 
     #[test]

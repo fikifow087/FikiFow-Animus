@@ -103,11 +103,25 @@ fn barisentrik(p: [f32; 2], a: [f32; 2], b: [f32; 2], c: [f32; 2]) -> Option<[f3
 
 /// Apakah Mesh layer ini sedang bergerak dari bentuk awalnya
 /// (syarat yang sama dengan renderer saat memilih jalur tekstur terdeformasi).
-pub fn mesh_sedang_terdeformasi(mesh: &DataMesh) -> bool {
+pub fn mesh_sedang_terdeformasi(
+    mesh: &DataMesh,
+    node: &NodeHierarki,
+    daftar_pose_bone: &[PoseBoneSkinning],
+) -> bool {
     mesh.daftar_vertex.iter().any(|v| {
         (v.posisi_saat_ini[0] - v.posisi_awal[0]).abs() > 1e-3
             || (v.posisi_saat_ini[1] - v.posisi_awal[1]).abs() > 1e-3
-            || v.bobot_tulang.values().any(|w| *w > 1e-3)
+            || {
+                // Bobot bone hanya menghitung bila skinning benar-benar
+                // menggeser titik dari rest (sama seperti jalur render).
+                let p_rest = posisi_lokal_ke_dunia(node, v.posisi_awal);
+                let p_skin = deformasi_titik_oleh_bone(
+                    posisi_lokal_ke_dunia(node, v.posisi_saat_ini),
+                    &v.bobot_tulang,
+                    daftar_pose_bone,
+                );
+                (p_skin[0] - p_rest[0]).abs() > 1e-3 || (p_skin[1] - p_rest[1]).abs() > 1e-3
+            }
     })
 }
 
@@ -136,7 +150,7 @@ pub fn uv_di_layer(
 
     // ── Kasus 1: Mesh sedang terdeformasi → segitiga mesh jadi acuan permukaan ──
     if let Some(mesh) = mesh {
-        if mesh_sedang_terdeformasi(mesh) {
+        if mesh_sedang_terdeformasi(mesh, node, daftar_pose_bone) {
             for tri in &mesh.daftar_segitiga {
                 if tri
                     .indeks

@@ -3,8 +3,8 @@ use crate::model::{
     deformasi_titik_oleh_bone, dunia_ke_lokal, dunia_ke_piksel_kanvas, hitung_bobot_vertex,
     hitung_fk_rantai, hitung_ik_dua_tulang, mode_di_titik, pilih_layer_di_titik,
     posisi_lokal_ke_dunia, sudut_terhadap, terapkan_drag_gizmo, titik_di_dalam_kanvas, DragGizmo,
-    GeometriGizmo, ModeDragGizmo, ModeKinematika, NodeHierarki, ProyekAnimus, RiwayatAksi,
-    SnapGizmo, TipeNode, PANJANG_BONE_MAKS,
+    DataMesh, GeometriGizmo, ModeDragGizmo, ModeKinematika, NodeHierarki,
+    ProyekAnimus, RiwayatAksi, SnapGizmo, TipeNode, VertexMesh, PANJANG_BONE_MAKS,
 };
 use crate::preferensi::{JenisTema, KonfigurasiTema, PengaturanAplikasi, PenyaringTampilan};
 use crate::ui::gl_renderer::{
@@ -717,9 +717,19 @@ pub fn gambar_viewport(
                     m.daftar_vertex.iter().any(|v| {
                         (v.posisi_saat_ini[0] - v.posisi_awal[0]).abs() > 1e-3
                             || (v.posisi_saat_ini[1] - v.posisi_awal[1]).abs() > 1e-3
-                            // Vertex berbobot bone harus dirender sebagai mesh
-                            // bertekstur agar ikut bergerak saat bone diputar.
-                            || v.bobot_tulang.values().any(|w| *w > 1e-3)
+                            // Skinning hanya memicu jalur mesh bila benar-benar
+                            // menggeser vertex dari rest (bobot ada tapi bone di
+                            // rest = identitas -> tetap quad statis yang bersih).
+                            || {
+                                let p_rest = posisi_lokal_ke_dunia(node, v.posisi_awal);
+                                let p_skin = deformasi_titik_oleh_bone(
+                                    posisi_lokal_ke_dunia(node, v.posisi_saat_ini),
+                                    &v.bobot_tulang,
+                                    &pose_skinning,
+                                );
+                                (p_skin[0] - p_rest[0]).abs() > 1e-3
+                                    || (p_skin[1] - p_rest[1]).abs() > 1e-3
+                            }
                     })
                 });
 
@@ -751,10 +761,11 @@ pub fn gambar_viewport(
                     cmd.vertices.reserve(mesh.daftar_vertex.len());
                     for v in &mesh.daftar_vertex {
                         let p = hitung_posisi_vertex(v.posisi_saat_ini, &v.bobot_tulang);
+                        let (uv, alfa_uv) = uv_render_vertex(v, mesh);
                         cmd.vertices.push(VertexKanvasGl {
                             pos: [p.x, p.y],
-                            uv: v.uv,
-                            color: color_gl,
+                            uv,
+                            color: [color_gl[0], color_gl[1], color_gl[2], color_gl[3] * alfa_uv],
                         });
                     }
                     cmd.indices.reserve(mesh.daftar_segitiga.len() * 3);
@@ -831,10 +842,17 @@ pub fn gambar_viewport(
                         let mut egui_mesh = egui::Mesh::with_texture(tekstur.id());
                         egui_mesh.vertices.reserve(mesh.daftar_vertex.len());
                         for v in &mesh.daftar_vertex {
+                            let (uv, alfa_uv) = uv_render_vertex(v, mesh);
                             egui_mesh.vertices.push(egui::epaint::Vertex {
                                 pos: hitung_posisi_vertex(v.posisi_saat_ini, &v.bobot_tulang),
-                                uv: Pos2::new(v.uv[0], v.uv[1]),
-                                color: tint_premul,
+                                uv: Pos2::new(uv[0], uv[1]),
+                                // Warna vertex egui premultiplied: skalakan RGB & A.
+                                color: Color32::from_rgba_unmultiplied(
+                                    (tint_premul.r() as f32 * alfa_uv).round() as u8,
+                                    (tint_premul.g() as f32 * alfa_uv).round() as u8,
+                                    (tint_premul.b() as f32 * alfa_uv).round() as u8,
+                                    (tint_premul.a() as f32 * alfa_uv).round() as u8,
+                                ),
                             });
                         }
                         for tri in &mesh.daftar_segitiga {
@@ -2266,6 +2284,37 @@ fn info_gizmo_terpilih(
     })
 }
 
+/// UV render satu vertex mesh.
+///
+/// Mesh lama menyimpan UV yang di-clamp ke 0..=1; vertex cincin siluet yang
+/// posisinya di luar rect gambar menjadi terjepit tepat di batas, sehingga
+/// texel tepi melar keluar bentuk (fringe) saat tekstur digambar lewat mesh.
+/// Untuk vertex seperti itu saja, UV dihitung ulang dari posisi rest tanpa
+/// clamp; UV lain (termasuk hasil edit) dipertahankan apa adanya.
+fn uv_render_vertex(v: &VertexMesh, mesh: &DataMesh) -> ([f32; 2], f32) {
+    let hitung = [
+        v.posisi_awal[0] / mesh.lebar_layer.max(1.0) + 0.5,
+        v.posisi_awal[1] / mesh.tinggi_layer.max(1.0) + 0.5,
+    ];
+    let uv = [
+        if (v.uv[0] == 0.0 && hitung[0] < 0.0) || (v.uv[0] == 1.0 && hitung[0] > 1.0) {
+            hitung[0]
+        } else {
+            v.uv[0]
+        },
+        if (v.uv[1] == 0.0 && hitung[1] < 0.0) || (v.uv[1] == 1.0 && hitung[1] > 1.0) {
+            hitung[1]
+        } else {
+            v.uv[1]
+        },
+    ];
+    // Vertex rest di luar rect gambar: sampel tekstur pasti di-clamp ke tepi
+    // oleh GPU. Buat alpha-nya 0 agar segitiga skirt memudar tipis di tepi
+    // bentuk alih-alih melarkan texel tepi menjadi fringe.
+    let di_luar_rect = hitung[0] < 0.0 || hitung[0] > 1.0 || hitung[1] < 0.0 || hitung[1] > 1.0;
+    (uv, if di_luar_rect { 0.0 } else { 1.0 })
+}
+
 /// Faktor lebar pangkal tulang **Fake Rotation**: penuh seperti tampilan lama,
 /// tetapi sengaja lebih fat (tebal) dibandingkan tulang True di bawahnya.
 const FAKTOR_LEBAR_BONE_FAKE: f32 = 1.6;
@@ -2777,6 +2826,40 @@ mod tests {
         assert!(saring_gizmo_aktif(true, Some(info_contoh())).is_some());
         // Tidak ada node terpilih → tidak ada gizmo meski toggle aktif.
         assert!(saring_gizmo_aktif(true, None).is_none());
+    }
+
+    #[test]
+    fn uji_uv_render_vertex_di_luar_rect_tanpa_clamp_dan_alpha_nol() {
+        // Regresi fringe Teeth Top: vertex siluet di luar rect (y=-7.44 dari
+        // tinggi 13) dengan UV lama ter-clamp ke v=0 harus memakai UV hitung
+        // ulang (<0) dan alpha 0 agar tidak melarkan texel tepi.
+        let mesh = crate::model::DataMesh {
+            id_layer: "Teeth Top".to_string(),
+            lebar_layer: 60.0,
+            tinggi_layer: 13.0,
+            parameter: Default::default(),
+            daftar_vertex: Vec::new(),
+            daftar_segitiga: Vec::new(),
+            spline_mesh_linker_ke: None,
+        };
+        let mut v = crate::model::VertexMesh {
+            posisi_awal: [-26.33, -7.44],
+            posisi_saat_ini: [-26.33, -7.44],
+            uv: [0.061, 0.0],
+            adalah_outline: false,
+            adalah_batas_siluet: true,
+            bobot_tulang: Default::default(),
+        };
+        let (uv, alfa) = uv_render_vertex(&v, &mesh);
+        assert!(uv[1] < 0.0, "v harus diextrapolasi < 0, dapat {uv:?}");
+        assert_eq!(alfa, 0.0);
+
+        // Vertex dalam rect dengan UV edit khusus tetap dipertahankan.
+        v.posisi_awal = [0.0, 0.0];
+        v.uv = [0.25, 0.75];
+        let (uv, alfa) = uv_render_vertex(&v, &mesh);
+        assert_eq!(uv, [0.25, 0.75]);
+        assert_eq!(alfa, 1.0);
     }
 
     #[test]

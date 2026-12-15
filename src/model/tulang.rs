@@ -428,6 +428,18 @@ mod tests {
     }
 
     #[test]
+    fn uji_skinning_di_rest_identitas_walau_berbobot() {
+        // Regresi: sesudah weight paint, gambar TIDAK boleh berubah selama
+        // bone masih di rest (pose saat ini == pose awal).
+        let bone = DataBone::baru("B - Diam".to_string(), [3.0, -4.0], 100.0, 25.0);
+        let poses = bangun_pose_skinning(&[bone]);
+        let bobot = std::collections::HashMap::from([("B - Diam".to_string(), 1.0)]);
+        for titik in [[0.0, 0.0], [10.0, -30.0], [-45.0, 12.5]] {
+            assert_eq!(deformasi_titik_oleh_bone(titik, &bobot, &poses), titik);
+        }
+    }
+
+    #[test]
     fn uji_target_bone_weight_paint() {
         let mut b1 = DataBone::baru("B - Satu".to_string(), [0.0, 0.0], 10.0, 0.0);
         b1.daftar_layer_terikat.push("Teeth Top".to_string());
