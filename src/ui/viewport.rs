@@ -687,7 +687,12 @@ pub fn gambar_viewport(
 
         // Kurva awal/saat ini disiapkan sekali per layer, bukan per vertex.
         let spline_siap = spline_opt.and_then(|s| s.siapkan_deformasi());
-        let hitung_posisi_vertex = |v_pos: [f32; 2], bobot: &HashMap<String, f32>| -> Pos2 {
+        let batas_rect_tekstur = mesh_opt.map(|m| (m.lebar_layer.max(1.0), m.tinggi_layer.max(1.0)));
+        let hitung_posisi_vertex = |v_pos: [f32; 2], awal: [f32; 2], bobot: &HashMap<String, f32>| -> Pos2 {
+            let v_pos = match batas_rect_tekstur {
+                Some((w, h)) => clamp_posisi_render_tekstur(v_pos, awal, w, h),
+                None => v_pos,
+            };
             let mut p = posisi_lokal_ke_dunia(node, v_pos);
             p = deformasi_titik_oleh_bone(p, bobot, &pose_skinning);
             if let Some(siap) = spline_siap.as_ref() {
@@ -760,7 +765,7 @@ pub fn gambar_viewport(
                 if let (true, Some(mesh)) = (sedang_terdeformasi, mesh_opt) {
                     cmd.vertices.reserve(mesh.daftar_vertex.len());
                     for v in &mesh.daftar_vertex {
-                        let p = hitung_posisi_vertex(v.posisi_saat_ini, &v.bobot_tulang);
+                        let p = hitung_posisi_vertex(v.posisi_saat_ini, v.posisi_awal, &v.bobot_tulang);
                         cmd.vertices.push(VertexKanvasGl {
                             pos: [p.x, p.y],
                             uv: uv_render_vertex(v, mesh),
@@ -788,7 +793,7 @@ pub fn gambar_viewport(
                             let fx = ix as f32 / div as f32;
                             let lx = (fx - 0.5) * w_lokal;
                             let ly = (fy - 0.5) * h_lokal;
-                            let p = hitung_posisi_vertex([lx, ly], &HashMap::new());
+                            let p = hitung_posisi_vertex([lx, ly], [lx, ly], &HashMap::new());
                             cmd.vertices.push(VertexKanvasGl {
                                 pos: [p.x, p.y],
                                 uv: [fx, fy],
@@ -843,7 +848,7 @@ pub fn gambar_viewport(
                         for v in &mesh.daftar_vertex {
                             let uv = uv_render_vertex(v, mesh);
                             egui_mesh.vertices.push(egui::epaint::Vertex {
-                                pos: hitung_posisi_vertex(v.posisi_saat_ini, &v.bobot_tulang),
+                                pos: hitung_posisi_vertex(v.posisi_saat_ini, v.posisi_awal, &v.bobot_tulang),
                                 uv: Pos2::new(uv[0], uv[1]),
                                 color: tint_premul,
                             });
@@ -873,7 +878,7 @@ pub fn gambar_viewport(
                                 let lx = (fx - 0.5) * w_lokal;
                                 let ly = (fy - 0.5) * h_lokal;
                                 egui_mesh.vertices.push(egui::epaint::Vertex {
-                                    pos: hitung_posisi_vertex([lx, ly], &HashMap::new()),
+                                    pos: hitung_posisi_vertex([lx, ly], [lx, ly], &HashMap::new()),
                                     uv: Pos2::new(fx, fy),
                                     color: tint_premul,
                                 });
@@ -2354,6 +2359,27 @@ pub fn warna_bobot(bobot: f32) -> Color32 {
     Color32::from_rgb(255, 0, 0)
 }
 
+/// Jepit posisi render TEKSTUR ke rect gambar untuk vertex yang belum diubah
+/// manual (`saat_ini == awal`) tetapi posisi rest-nya di luar rect — yaitu
+/// cincin siluet/outline-expand. Tanpa penjepitan, segitiga skirt melukis
+/// texel tepi ter-clamp di luar bentuk sebagai pita abu saat mesh berputar.
+/// Vertex yang sengaja digeser user di luar rect (edit manual) dihormati.
+fn clamp_posisi_render_tekstur(
+    saat_ini: [f32; 2],
+    awal: [f32; 2],
+    lebar: f32,
+    tinggi: f32,
+) -> [f32; 2] {
+    let w = lebar.max(1.0) * 0.5;
+    let h = tinggi.max(1.0) * 0.5;
+    let di_luar = awal[0].abs() > w || awal[1].abs() > h;
+    if di_luar && saat_ini == awal {
+        [saat_ini[0].clamp(-w, w), saat_ini[1].clamp(-h, h)]
+    } else {
+        saat_ini
+    }
+}
+
 /// UV render satu vertex mesh.
 ///
 /// Mesh lama menyimpan UV yang di-clamp ke 0..=1; vertex cincin siluet yang
@@ -2891,6 +2917,30 @@ mod tests {
         assert!(saring_gizmo_aktif(true, Some(info_contoh())).is_some());
         // Tidak ada node terpilih → tidak ada gizmo meski toggle aktif.
         assert!(saring_gizmo_aktif(true, None).is_none());
+    }
+
+    #[test]
+    fn uji_clamp_posisi_render_tekstur() {
+        // Vertex outline-expand belum diedit: dijepit ke tepi rect 60x13.
+        assert_eq!(
+            clamp_posisi_render_tekstur([-32.85, -9.44], [-32.85, -9.44], 60.0, 13.0),
+            [-30.0, -6.5]
+        );
+        // Vertex siluet atas sedikit di luar: dijepit ke tepi atas.
+        assert_eq!(
+            clamp_posisi_render_tekstur([10.0, -7.44], [10.0, -7.44], 60.0, 13.0),
+            [10.0, -6.5]
+        );
+        // Sudah diedit manual keluar rect: dihormati apa adanya.
+        assert_eq!(
+            clamp_posisi_render_tekstur([-45.0, -20.0], [-32.85, -9.44], 60.0, 13.0),
+            [-45.0, -20.0]
+        );
+        // Di dalam rect: tidak berubah.
+        assert_eq!(
+            clamp_posisi_render_tekstur([5.0, 2.0], [5.0, 2.0], 60.0, 13.0),
+            [5.0, 2.0]
+        );
     }
 
     #[test]
