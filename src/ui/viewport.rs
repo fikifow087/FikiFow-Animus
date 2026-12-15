@@ -4,7 +4,7 @@ use crate::model::{
     hitung_fk_rantai, hitung_ik_dua_tulang, mode_di_titik, pilih_layer_di_titik,
     posisi_lokal_ke_dunia, sudut_terhadap, terapkan_drag_gizmo, titik_di_dalam_kanvas, DragGizmo,
     DataMesh, GeometriGizmo, ModeDragGizmo, ModeKinematika, NodeHierarki,
-    ProyekAnimus, RiwayatAksi, SegitigaMesh, SnapGizmo, TipeNode, VertexMesh, PANJANG_BONE_MAKS,
+    ProyekAnimus, RiwayatAksi, SnapGizmo, TipeNode, VertexMesh, PANJANG_BONE_MAKS,
 };
 use crate::preferensi::{JenisTema, KonfigurasiTema, PengaturanAplikasi, PenyaringTampilan};
 use crate::ui::gl_renderer::{
@@ -777,7 +777,6 @@ pub fn gambar_viewport(
                         if tri.indeks[0] < cmd.vertices.len()
                             && tri.indeks[1] < cmd.vertices.len()
                             && tri.indeks[2] < cmd.vertices.len()
-                            && segitiga_untuk_render_tekstur(mesh, tri)
                         {
                             cmd.indices.push(tri.indeks[0] as u32);
                             cmd.indices.push(tri.indeks[1] as u32);
@@ -858,7 +857,6 @@ pub fn gambar_viewport(
                             if tri.indeks[0] < egui_mesh.vertices.len()
                                 && tri.indeks[1] < egui_mesh.vertices.len()
                                 && tri.indeks[2] < egui_mesh.vertices.len()
-                                && segitiga_untuk_render_tekstur(mesh, tri)
                             {
                                 egui_mesh.add_triangle(
                                     tri.indeks[0] as u32,
@@ -2361,30 +2359,14 @@ pub fn warna_bobot(bobot: f32) -> Color32 {
     Color32::from_rgb(255, 0, 0)
 }
 
-/// Apakah segitiga ini digambar pada tekstur mesh.
-///
-/// Segitiga yang menyentuh cincin **outline-expand** hanyalah skirt di luar
-/// siluet art: digambar, ia melukis texel tepi ter-clamp sebagai pita di luar
-/// bentuk saat mesh berputar. Bentuk art sudah tertutup penuh oleh segitiga
-/// cincin siluet + interior, jadi skirt dibuang. Mesh lama tanpa penanda
-/// siluet sama sekali tetap digambar utuh (fallback).
-fn segitiga_untuk_render_tekstur(mesh: &DataMesh, tri: &SegitigaMesh) -> bool {
-    let ada_siluet = mesh.daftar_vertex.iter().any(|v| v.adalah_batas_siluet);
-    if !ada_siluet {
-        return true;
-    }
-    !tri.indeks.iter().any(|&i| {
-        mesh.daftar_vertex
-            .get(i)
-            .map_or(false, |v| v.adalah_outline)
-    })
-}
-
 /// Jepit posisi render TEKSTUR ke rect gambar untuk vertex yang belum diubah
 /// manual (`saat_ini == awal`) tetapi posisi rest-nya di luar rect — yaitu
 /// cincin siluet/outline-expand. Tanpa penjepitan, segitiga skirt melukis
 /// texel tepi ter-clamp di luar bentuk sebagai pita abu saat mesh berputar.
-/// Vertex yang sengaja digeser user di luar rect (edit manual) dihormati.
+/// Dengan penjepitan ini (plus UV yang ikut dijepit di `uv_render_vertex`),
+/// segitiga skirt tetap digambar dan justru menutup celah antara siluet mesh
+/// dan tepi rect gambar (mis. sudut kanan `Teeth Top`), tanpa melukis apa pun
+/// di luar rect. Vertex yang sengaja digeser user (edit manual) dihormati.
 fn clamp_posisi_render_tekstur(
     saat_ini: [f32; 2],
     awal: [f32; 2],
@@ -2934,38 +2916,54 @@ mod tests {
     }
 
     #[test]
-    fn uji_segitiga_render_tekstur_buang_skirt_outline() {
-        fn vts(outline: bool, siluet: bool) -> crate::model::VertexMesh {
-            crate::model::VertexMesh {
-                posisi_awal: [0.0, 0.0],
-                posisi_saat_ini: [0.0, 0.0],
-                uv: [0.5, 0.5],
-                adalah_outline: outline,
-                adalah_batas_siluet: siluet,
-                bobot_tulang: Default::default(),
-            }
-        }
-        // Indeks: 0 outline-expand, 1 siluet, 2 interior.
+    fn uji_skirt_outline_terjepit_menutup_tepi_rect() {
+        // Regresi sudut kanan Teeth Top: segitiga skirt (cincin outline-expand)
+        // ikut digambar, dan tiap vertex-nya jatuh di tepi rect dengan UV 0..1
+        // sehingga menutup celah siluet-rect tanpa melukis pita di luar rect.
         let mesh = crate::model::DataMesh {
             id_layer: "Uji".to_string(),
             lebar_layer: 60.0,
             tinggi_layer: 13.0,
             parameter: Default::default(),
-            daftar_vertex: vec![vts(true, false), vts(false, true), vts(false, false)],
+            daftar_vertex: Vec::new(),
             daftar_segitiga: Vec::new(),
             spline_mesh_linker_ke: None,
         };
-        let skirt = crate::model::SegitigaMesh { indeks: [0, 1, 2] };
-        let badan = crate::model::SegitigaMesh { indeks: [1, 2, 1] };
-        assert!(!segitiga_untuk_render_tekstur(&mesh, &skirt), "skirt outline dibuang");
-        assert!(segitiga_untuk_render_tekstur(&mesh, &badan), "badan siluet digambar");
-
-        // Mesh lama tanpa penanda siluet: semua segitiga dipertahankan.
-        let mesh_lama = crate::model::DataMesh {
-            daftar_vertex: vec![vts(true, false), vts(false, false), vts(false, false)],
-            ..mesh.clone()
+        let buat = |awal: [f32; 2], uv: [f32; 2], outline: bool, siluet: bool| {
+            crate::model::VertexMesh {
+                posisi_awal: awal,
+                posisi_saat_ini: awal,
+                uv,
+                adalah_outline: outline,
+                adalah_batas_siluet: siluet,
+                bobot_tulang: Default::default(),
+            }
         };
-        assert!(segitiga_untuk_render_tekstur(&mesh_lama, &skirt));
+        // Vertex outline-expand kanan di luar rect: posisi & UV dijepit ke tepi.
+        let outline_b = buat([31.95, -4.56], [1.0, 0.0], true, false);
+        let pos = clamp_posisi_render_tekstur(
+            outline_b.posisi_saat_ini,
+            outline_b.posisi_awal,
+            60.0,
+            13.0,
+        );
+        assert_eq!(pos, [30.0, -4.56], "outline-expand dijepit ke tepi kanan rect");
+        let uv = uv_render_vertex(&outline_b, &mesh);
+        assert!(uv[0] >= 0.0 && uv[0] <= 1.0 && uv[1] >= 0.0 && uv[1] <= 1.0);
+
+        // Sudut kanan atas: texel putih (col 59, row 0) di (29.5, -6.0) yang
+        // dulu terpotong siluet kini tertutup segitiga skirt terjepit
+        // [siluet (29,-6.5), outline (30,-4.56), outline (30,-6.5)].
+        let a = clamp_posisi_render_tekstur([29.0, -7.44], [29.0, -7.44], 60.0, 13.0);
+        let b = pos;
+        let c = clamp_posisi_render_tekstur([30.49, -9.44], [30.49, -9.44], 60.0, 13.0);
+        let titik = [29.5_f32, -6.0_f32];
+        let s = (b[0] - a[0]) * (titik[1] - a[1]) - (b[1] - a[1]) * (titik[0] - a[0]);
+        let q = (c[0] - b[0]) * (titik[1] - b[1]) - (c[1] - b[1]) * (titik[0] - b[0]);
+        let r = (a[0] - c[0]) * (titik[1] - c[1]) - (a[1] - c[1]) * (titik[0] - c[0]);
+        let neg = s < 0.0 || q < 0.0 || r < 0.0;
+        let pos_t = s > 0.0 || q > 0.0 || r > 0.0;
+        assert!(!(neg && pos_t), "texel sudut kanan harus tertutup skirt terjepit");
     }
 
     #[test]
