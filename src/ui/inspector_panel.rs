@@ -594,8 +594,29 @@ fn gambar_inspector_bone(
     if let Some(bone) = proyek.daftar_bone.iter_mut().find(|b| b.id_unik == id_bone) {
         ui.horizontal(|ui| {
             ui.label("Kinematics:");
-            ui.selectable_value(&mut bone.mode_kinematika, ModeKinematika::FK, "FK");
-            ui.selectable_value(&mut bone.mode_kinematika, ModeKinematika::IK, "IK");
+            // Tombol aktif berlatar biru → teks putih; tombol non-aktif memakai warna
+            // teks tema (hitam di tema Light, seperti tombol IK pada desain).
+            let warna_biasa = ui.visuals().text_color();
+            let aktif_fk = bone.mode_kinematika == ModeKinematika::FK;
+            let aktif_ik = bone.mode_kinematika == ModeKinematika::IK;
+            ui.selectable_value(
+                &mut bone.mode_kinematika,
+                ModeKinematika::FK,
+                RichText::new("FK").color(if aktif_fk {
+                    Color32::WHITE
+                } else {
+                    warna_biasa
+                }),
+            );
+            ui.selectable_value(
+                &mut bone.mode_kinematika,
+                ModeKinematika::IK,
+                RichText::new("IK").color(if aktif_ik {
+                    Color32::WHITE
+                } else {
+                    warna_biasa
+                }),
+            );
         });
         ui.horizontal(|ui| {
             ui.label("Length:");

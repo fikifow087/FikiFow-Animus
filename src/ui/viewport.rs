@@ -1608,17 +1608,37 @@ pub fn gambar_viewport(
             warna_bone
         };
 
-        // Arah visual = True Rotation dunia + Fake Rotation (rest orientation).
+        // Dua lapis visual dari pangkal yang sama:
+        // 1. Fake Rotation — panel penuh seperti sebelumnya, kini lebih fat (tebal).
+        //    Arah visual = True Rotation dunia + Fake Rotation (rest orientation).
+        // 2. True Rotation — di atasnya, setengah panjang dan ramping, arah True murni
+        //    (tanpa Fake Rotation), agar arah kinematika asli tetap terlihat.
+        // Point Bone (`panjang == 0`) hanya digambar sekali (crosshair).
         let sudut_visual = proyek.daftar_bone[idx].rotasi_visual_derajat(*rotasi_true);
         let panjang = proyek.daftar_bone[idx].panjang;
+        let panjang_layar = panjang * state_vp.zoom;
         gambar_bone_visual(
             &painter_kerja,
             p0,
             sudut_visual,
-            panjang * state_vp.zoom,
+            panjang_layar,
             warna,
             terpilih,
+            FAKTOR_LEBAR_BONE_FAKE,
+            OPASITAS_BONE_FAKE,
         );
+        if panjang_layar > 0.5 {
+            gambar_bone_visual(
+                &painter_kerja,
+                p0,
+                *rotasi_true,
+                panjang_bone_true_layar(panjang_layar),
+                WARNA_BONE_TRUE_ROTATION,
+                terpilih,
+                FAKTOR_LEBAR_BONE_TRUE,
+                OPASITAS_BONE_TRUE,
+            );
+        }
 
         // Drag ujung bone untuk memutar (FK) atau menggerakkan target (IK)
         if state_ui.alat_aktif == AlatViewport::Select && primary_down {
@@ -1674,6 +1694,8 @@ pub fn gambar_viewport(
                     panjang_layar,
                     Color32::from_rgb(0, 235, 255),
                     true,
+                    FAKTOR_LEBAR_BONE_FAKE,
+                    OPASITAS_BONE_FAKE,
                 );
             }
         }
@@ -2204,11 +2226,43 @@ fn info_gizmo_terpilih(
     })
 }
 
+/// Faktor lebar pangkal tulang **Fake Rotation**: penuh seperti tampilan lama,
+/// tetapi sengaja lebih fat (tebal) dibandingkan tulang True di bawahnya.
+const FAKTOR_LEBAR_BONE_FAKE: f32 = 1.6;
+/// Faktor lebar pangkal tulang **True Rotation**: ramping, di dalam tulang Fake.
+const FAKTOR_LEBAR_BONE_TRUE: f32 = 0.55;
+/// Tulang True hanya digambar setengah panjang tulang Fake-nya.
+const FAKTOR_PANJANG_BONE_TRUE: f32 = 0.5;
+/// Warna tulang **True Rotation**: cyan terang yang kontras terhadap oranye/kuning
+/// tulang Fake (warna tema & warna terpilih), agar arah True selalu terbaca di
+/// atasnya walau sudutnya sama dengan Fake.
+const WARNA_BONE_TRUE_ROTATION: Color32 = Color32::from_rgb(0, 200, 255);
+/// Isi tulang Fake sengaja transparan; tulang True di atasnya memakai isi opaque
+/// penuh sehingga tidak blending/terhalang oleh Fake di bawahnya.
+const OPASITAS_BONE_FAKE: u8 = 110;
+const OPASITAS_BONE_TRUE: u8 = 255;
+
+/// Lebar pangkal (setengah) badan tulang di layar untuk status & faktor lebar tertentu.
+fn lebar_pangkal_bone(terpilih: bool, faktor_lebar: f32) -> f32 {
+    let basis = if terpilih { 5.0 } else { 4.0 };
+    basis * faktor_lebar.max(0.1)
+}
+
+/// Panjang tulang True di layar: setengah dari panjang tulang Fake.
+fn panjang_bone_true_layar(panjang_layar: f32) -> f32 {
+    (panjang_layar * FAKTOR_PANJANG_BONE_TRUE).max(0.0)
+}
+
 /// Menggambar satu Bone di Viewport.
 ///
 /// Long Bone (`panjang > 0`) digambar sebagai badan meruncing (tapered polygon)
-/// berwarna cyan dengan sendi di pangkal. Point Bone (`panjang == 0`) digambar
+/// berwarna `warna` dengan sendi di pangkal. Point Bone (`panjang == 0`) digambar
 /// sebagai simbol crosshair `(+)` dengan lingkaran kecil di pusat pangkal.
+///
+/// `faktor_lebar` mengatur ketebalan badan: tulang Fake memakai faktor fat
+/// (`FAKTOR_LEBAR_BONE_FAKE`), tulang True memakai faktor ramping
+/// (`FAKTOR_LEBAR_BONE_TRUE`) dengan panjang setengahnya — keduanya digambar
+/// dari pangkal yang sama pada sudut masing-masing.
 fn gambar_bone_visual(
     painter: &egui::Painter,
     pangkal: Pos2,
@@ -2216,6 +2270,8 @@ fn gambar_bone_visual(
     panjang_layar: f32,
     warna: Color32,
     terpilih: bool,
+    faktor_lebar: f32,
+    opasitas_isi: u8,
 ) {
     // Konvensi bone: 0° = lurus ke atas pada layar.
     let arah_bone = arah_bone_derajat(sudut_derajat);
@@ -2245,9 +2301,9 @@ fn gambar_bone_visual(
 
     let ujung = pangkal + arah * panjang_layar;
     let normal = Vec2::new(-arah.y, arah.x);
-    let lebar_pangkal = if terpilih { 5.0 } else { 4.0 };
-    let lebar_ujung = 0.8;
-    let isi = Color32::from_rgba_unmultiplied(warna.r(), warna.g(), warna.b(), 140);
+    let lebar_pangkal = lebar_pangkal_bone(terpilih, faktor_lebar);
+    let lebar_ujung = (0.8 * faktor_lebar).max(0.4);
+    let isi = Color32::from_rgba_unmultiplied(warna.r(), warna.g(), warna.b(), opasitas_isi);
     painter.add(egui::Shape::convex_polygon(
         vec![
             pangkal + normal * lebar_pangkal,
@@ -2258,7 +2314,9 @@ fn gambar_bone_visual(
         isi,
         Stroke::new(1.2, warna),
     ));
-    let r_sendi = if terpilih { 5.5 } else { 4.5 };
+    // Sendi pangkal ikut sedikit membesar/mengecil mengikuti lebar badan,
+    // tetapi dibatasi agar tidak mendominasi (Fake fat / True ramping).
+    let r_sendi = (if terpilih { 5.5 } else { 4.5 }) * faktor_lebar.clamp(0.65, 1.2);
     painter.circle_filled(pangkal, r_sendi, warna);
     painter.circle_stroke(pangkal, r_sendi, Stroke::new(1.2, Color32::WHITE));
     painter.circle_stroke(ujung, 2.5, Stroke::new(1.2, warna));
@@ -2679,6 +2737,37 @@ mod tests {
         assert!(saring_gizmo_aktif(true, Some(info_contoh())).is_some());
         // Tidak ada node terpilih → tidak ada gizmo meski toggle aktif.
         assert!(saring_gizmo_aktif(true, None).is_none());
+    }
+
+    #[test]
+    fn uji_geometri_bone_true_setengah_dan_fake_lebih_fat() {
+        // True Rotation: tepat setengah panjang Fake, termasuk panjang 0 (Point Bone).
+        assert!((panjang_bone_true_layar(100.0) - 50.0).abs() < 1e-3);
+        assert!((panjang_bone_true_layar(0.0)).abs() < 1e-3);
+        assert!((panjang_bone_true_layar(-20.0)).abs() < 1e-3);
+
+        // Fake Rotation selalu lebih fat daripada True, dalam keadaan terpilih maupun tidak.
+        for terpilih in [false, true] {
+            let lebar_fake = lebar_pangkal_bone(terpilih, FAKTOR_LEBAR_BONE_FAKE);
+            let lebar_true = lebar_pangkal_bone(terpilih, FAKTOR_LEBAR_BONE_TRUE);
+            assert!(
+                lebar_fake > lebar_true,
+                "Fake harus lebih fat dari True (terpilih={terpilih}): {lebar_fake} vs {lebar_true}"
+            );
+        }
+        // Nilai konkret: tidak terpilih 6.4 vs 2.2; terpilih 8.0 vs 2.75.
+        assert!((lebar_pangkal_bone(false, FAKTOR_LEBAR_BONE_FAKE) - 6.4).abs() < 1e-3);
+        assert!((lebar_pangkal_bone(false, FAKTOR_LEBAR_BONE_TRUE) - 2.2).abs() < 1e-3);
+        assert!((lebar_pangkal_bone(true, FAKTOR_LEBAR_BONE_FAKE) - 8.0).abs() < 1e-3);
+        assert!((lebar_pangkal_bone(true, FAKTOR_LEBAR_BONE_TRUE) - 2.75).abs() < 1e-3);
+
+        // True wajib di atas & berbeda jelas dari Fake: digambar terakhir dengan
+        // warna cyan opaque, sedangkan Fake oranye/kuning tema & transparan.
+        assert_eq!(OPASITAS_BONE_TRUE, 255);
+        assert!(OPASITAS_BONE_FAKE < OPASITAS_BONE_TRUE);
+        assert_ne!(WARNA_BONE_TRUE_ROTATION, Color32::from_rgb(255, 245, 130));
+        assert_ne!(WARNA_BONE_TRUE_ROTATION, Color32::from_rgb(210, 120, 20));
+        assert_ne!(WARNA_BONE_TRUE_ROTATION, Color32::from_rgb(255, 196, 64));
     }
 
     #[test]
