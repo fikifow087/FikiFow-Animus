@@ -10,9 +10,10 @@
 //! gambar yang terlihat.
 
 use crate::model::{
-    DataGambarLayer, DataMesh, DataSplineDeformer, DataWarpDeformer, NodeHierarki, ProyekAnimus,
-    TipeNode,
+    bangun_pose_skinning, deformasi_titik_oleh_bone, DataGambarLayer, DataMesh, DataSplineDeformer,
+    DataWarpDeformer, NodeHierarki, PoseBoneSkinning, ProyekAnimus, TipeNode,
 };
+use std::collections::HashMap;
 
 /// Ambang alpha (0..=255) di atas mana piksel dianggap solid untuk seleksi.
 /// Piksel yang lebih transparan menembus ke layer di bawahnya.
@@ -68,8 +69,11 @@ fn titik_dunia_terdeformasi(
     spline: Option<&DataSplineDeformer>,
     warp: Option<&DataWarpDeformer>,
     lokal: [f32; 2],
+    bobot: &HashMap<String, f32>,
+    daftar_pose_bone: &[PoseBoneSkinning],
 ) -> [f32; 2] {
     let mut p = posisi_lokal_ke_dunia(node, lokal);
+    p = deformasi_titik_oleh_bone(p, bobot, daftar_pose_bone);
     if let Some(sp) = spline {
         p = sp.deformasi_titik_spline(p);
     }
@@ -103,6 +107,7 @@ pub fn mesh_sedang_terdeformasi(mesh: &DataMesh) -> bool {
     mesh.daftar_vertex.iter().any(|v| {
         (v.posisi_saat_ini[0] - v.posisi_awal[0]).abs() > 1e-3
             || (v.posisi_saat_ini[1] - v.posisi_awal[1]).abs() > 1e-3
+            || v.bobot_tulang.values().any(|w| *w > 1e-3)
     })
 }
 
@@ -124,6 +129,7 @@ pub fn uv_di_layer(
     lebar: f32,
     tinggi: f32,
     titik_dunia: [f32; 2],
+    daftar_pose_bone: &[PoseBoneSkinning],
 ) -> Option<[f32; 2]> {
     let lebar = lebar.max(1.0);
     let tinggi = tinggi.max(1.0);
@@ -142,9 +148,9 @@ pub fn uv_di_layer(
                 let v0 = &mesh.daftar_vertex[tri.indeks[0]];
                 let v1 = &mesh.daftar_vertex[tri.indeks[1]];
                 let v2 = &mesh.daftar_vertex[tri.indeks[2]];
-                let p0 = titik_dunia_terdeformasi(node, spline, warp, v0.posisi_saat_ini);
-                let p1 = titik_dunia_terdeformasi(node, spline, warp, v1.posisi_saat_ini);
-                let p2 = titik_dunia_terdeformasi(node, spline, warp, v2.posisi_saat_ini);
+                let p0 = titik_dunia_terdeformasi(node, spline, warp, v0.posisi_saat_ini, &v0.bobot_tulang, daftar_pose_bone);
+                let p1 = titik_dunia_terdeformasi(node, spline, warp, v1.posisi_saat_ini, &v1.bobot_tulang, daftar_pose_bone);
+                let p2 = titik_dunia_terdeformasi(node, spline, warp, v2.posisi_saat_ini, &v2.bobot_tulang, daftar_pose_bone);
                 if let Some([w0, w1, w2]) = barisentrik(titik_dunia, p0, p1, p2) {
                     return Some([
                         v0.uv[0] * w0 + v1.uv[0] * w1 + v2.uv[0] * w2,
@@ -159,6 +165,7 @@ pub fn uv_di_layer(
 
     // ── Kasus 2: Spline / Warp Deformer tanpa Mesh terdeformasi → grid deformasi ──
     if spline.is_some() || warp.is_some() {
+        let bobot_kosong: HashMap<String, f32> = HashMap::new();
         for iy in 0..DIVISI_GRID_PICK {
             let fy0 = iy as f32 / DIVISI_GRID_PICK as f32;
             let fy1 = (iy + 1) as f32 / DIVISI_GRID_PICK as f32;
@@ -166,10 +173,10 @@ pub fn uv_di_layer(
                 let fx0 = ix as f32 / DIVISI_GRID_PICK as f32;
                 let fx1 = (ix + 1) as f32 / DIVISI_GRID_PICK as f32;
                 let lokal = |fx: f32, fy: f32| [(fx - 0.5) * lebar, (fy - 0.5) * tinggi];
-                let p00 = titik_dunia_terdeformasi(node, spline, warp, lokal(fx0, fy0));
-                let p10 = titik_dunia_terdeformasi(node, spline, warp, lokal(fx1, fy0));
-                let p11 = titik_dunia_terdeformasi(node, spline, warp, lokal(fx1, fy1));
-                let p01 = titik_dunia_terdeformasi(node, spline, warp, lokal(fx0, fy1));
+                let p00 = titik_dunia_terdeformasi(node, spline, warp, lokal(fx0, fy0), &bobot_kosong, daftar_pose_bone);
+                let p10 = titik_dunia_terdeformasi(node, spline, warp, lokal(fx1, fy0), &bobot_kosong, daftar_pose_bone);
+                let p11 = titik_dunia_terdeformasi(node, spline, warp, lokal(fx1, fy1), &bobot_kosong, daftar_pose_bone);
+                let p01 = titik_dunia_terdeformasi(node, spline, warp, lokal(fx0, fy1), &bobot_kosong, daftar_pose_bone);
 
                 // Dua segitiga per sel, sama seperti triangulasi renderer.
                 for (a, b, c, uv_a, uv_b, uv_c) in [
@@ -257,6 +264,7 @@ fn kumpulkan_kandidat<'a>(
 pub fn pilih_layer_di_titik(proyek: &ProyekAnimus, titik_dunia: [f32; 2]) -> Option<String> {
     let mut kandidat: Vec<(&NodeHierarki, f32)> = Vec::new();
     kumpulkan_kandidat(&proyek.folder_character, 1.0, &mut kandidat);
+    let daftar_pose_bone = bangun_pose_skinning(&proyek.daftar_bone);
 
     for (node, opasitas_efektif) in kandidat {
         if node.terkunci {
@@ -283,6 +291,7 @@ pub fn pilih_layer_di_titik(proyek: &ProyekAnimus, titik_dunia: [f32; 2]) -> Opt
             gambar.lebar as f32,
             gambar.tinggi as f32,
             titik_dunia,
+            &daftar_pose_bone,
         ) else {
             continue;
         };
@@ -378,12 +387,12 @@ mod tests {
         let mut node_bergerak = node.clone();
         node_bergerak.transformasi.posisi = [50.0, 20.0];
         node_bergerak.transformasi.skala = [2.0, 2.0];
-        let uv = uv_di_layer(&node_bergerak, None, None, None, 10.0, 10.0, [50.0, 20.0])
+        let uv = uv_di_layer(&node_bergerak, None, None, None, 10.0, 10.0, [50.0, 20.0], &[])
             .expect("titik pusat harus di dalam layer");
         assert!((uv[0] - 0.5).abs() < 1e-5 && (uv[1] - 0.5).abs() < 1e-5);
 
         // Tepi kanan-bawah bidang gambar (20 px * 2 = 40) → u, v mendekati 1.0.
-        let uv_tepi = uv_di_layer(&node_bergerak, None, None, None, 10.0, 10.0, [59.0, 29.0])
+        let uv_tepi = uv_di_layer(&node_bergerak, None, None, None, 10.0, 10.0, [59.0, 29.0], &[])
             .expect("titik di tepi harus di dalam layer");
         assert!(uv_tepi[0] > 0.9 && uv_tepi[1] > 0.9);
     }

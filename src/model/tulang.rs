@@ -205,6 +205,130 @@ pub fn rotasi_dunia_bone(daftar_bone: &[DataBone], indeks: usize) -> f32 {
     total
 }
 
+/// Pose satu bone untuk skinning: pangkal & rotasi dunia pada kondisi saat ini
+/// (FK dengan `rotasi_lokal_derajat`) dan pada rest pose bind
+/// (FK dengan `rotasi_awal_derajat`), tanpa mengubah data bone asal.
+#[derive(Debug, Clone)]
+pub struct PoseBoneSkinning {
+    pub id_bone: String,
+    pub pangkal_saat_ini: [f32; 2],
+    pub rotasi_saat_ini_derajat: f32,
+    pub pangkal_rest: [f32; 2],
+    pub rotasi_rest_derajat: f32,
+}
+
+/// Bangun pose skinning seluruh bone (klon internal; input tidak diubah pangkalnya).
+pub fn bangun_pose_skinning(daftar_bone: &[DataBone]) -> Vec<PoseBoneSkinning> {
+    if daftar_bone.is_empty() {
+        return Vec::new();
+    }
+    let mut salinan_ini = daftar_bone.to_vec();
+    let pose_ini = hitung_fk_rantai(&mut salinan_ini);
+
+    let mut salinan_rest = daftar_bone.to_vec();
+    for bone in &mut salinan_rest {
+        bone.rotasi_lokal_derajat = bone.rotasi_awal_derajat;
+    }
+    let pose_rest = hitung_fk_rantai(&mut salinan_rest);
+
+    daftar_bone
+        .iter()
+        .enumerate()
+        .map(|(i, bone)| PoseBoneSkinning {
+            id_bone: bone.id_unik.clone(),
+            pangkal_saat_ini: pose_ini[i].0,
+            rotasi_saat_ini_derajat: pose_ini[i].2,
+            pangkal_rest: pose_rest[i].0,
+            rotasi_rest_derajat: pose_rest[i].2,
+        })
+        .collect()
+}
+
+/// Deformasi satu titik dunia oleh bone lewat *linear blend skinning*.
+///
+/// Setiap bone memutar titik secara rigid mengelilingi pangkalnya sebesar
+/// delta rotasi (saat ini − rest), lalu semua kontribusi dicampur sesuai
+/// `bobot` per bone. Sisa bobot di bawah 1.0 menahan titik di posisi rest;
+/// total bobot di atas 1.0 dinormalisasi. Titik tanpa bobot tidak bergerak.
+pub fn deformasi_titik_oleh_bone(
+    titik_dunia: [f32; 2],
+    bobot: &std::collections::HashMap<String, f32>,
+    daftar_pose: &[PoseBoneSkinning],
+) -> [f32; 2] {
+    if bobot.is_empty() || daftar_pose.is_empty() {
+        return titik_dunia;
+    }
+    let mut total = 0.0f32;
+    let mut hasil = [0.0f32, 0.0f32];
+    for (id_bone, w) in bobot.iter() {
+        let w = w.clamp(0.0, 1.0);
+        if w <= 0.0 {
+            continue;
+        }
+        let Some(pose) = daftar_pose.iter().find(|p| &p.id_bone == id_bone) else {
+            continue;
+        };
+        let delta = (pose.rotasi_saat_ini_derajat - pose.rotasi_rest_derajat).to_radians();
+        let (sin_d, cos_d) = delta.sin_cos();
+        let rel = [
+            titik_dunia[0] - pose.pangkal_rest[0],
+            titik_dunia[1] - pose.pangkal_rest[1],
+        ];
+        // Rotasi searah jarum jam pada layar (konsisten dengan `arah_bone_derajat`):
+        // sudut 0 = atas (0,-1) -> sudut 90 = kanan (1,0).
+        let diputar = [
+            cos_d * rel[0] - sin_d * rel[1],
+            sin_d * rel[0] + cos_d * rel[1],
+        ];
+        hasil[0] += w * (diputar[0] + pose.pangkal_saat_ini[0]);
+        hasil[1] += w * (diputar[1] + pose.pangkal_saat_ini[1]);
+        total += w;
+    }
+    if total <= 0.0 {
+        return titik_dunia;
+    }
+    if total > 1.0 {
+        [hasil[0] / total, hasil[1] / total]
+    } else {
+        let sisa = 1.0 - total;
+        [
+            hasil[0] + sisa * titik_dunia[0],
+            hasil[1] + sisa * titik_dunia[1],
+        ]
+    }
+}
+
+/// Pilih bone target Weight Paint untuk sebuah layer.
+///
+/// Urutan: pilihan eksplisit user di Inspector → bone yang sedang dipilih di
+/// Hierarchy (bila yang terpilih adalah bone) → bone pertama yang terikat ke
+/// layer → bone pertama yang ada. Mengembalikan `None` bila belum ada bone.
+pub fn bone_target_weight_paint(
+    daftar_bone: &[DataBone],
+    id_layer: &str,
+    id_terpilih: Option<&str>,
+    pilihan_user: Option<&str>,
+) -> Option<String> {
+    let ada = |id: &str| daftar_bone.iter().any(|b| b.id_unik == id);
+    if let Some(id) = pilihan_user {
+        if ada(id) {
+            return Some(id.to_string());
+        }
+    }
+    if let Some(id) = id_terpilih {
+        if ada(id) {
+            return Some(id.to_string());
+        }
+    }
+    if let Some(bone) = daftar_bone
+        .iter()
+        .find(|b| b.daftar_layer_terikat.iter().any(|l| l == id_layer))
+    {
+        return Some(bone.id_unik.clone());
+    }
+    daftar_bone.first().map(|b| b.id_unik.clone())
+}
+
 /// Solver Inverse Kinematics 2-Tulang (Law of Cosines) untuk anggota gerak seperti lengan dan kaki.
 /// Mengembalikan `(rotasi_pangkal_derajat, rotasi_tengah_lokal_derajat)`.
 pub fn hitung_ik_dua_tulang(
@@ -281,6 +405,84 @@ mod tests {
     }
 
     #[test]
+    fn uji_skinning_bobot_parsial_dan_penuh() {
+        // Bone di pangkal (0,0): rest 0° (ke atas), saat ini 90° (ke kanan).
+        let mut bone = DataBone::baru("B - Uji".to_string(), [0.0, 0.0], 100.0, 0.0);
+        bone.rotasi_lokal_derajat = 90.0;
+        let poses = bangun_pose_skinning(&[bone]);
+        let titik = [0.0, -10.0];
+
+        // Tanpa bobot: tidak bergerak.
+        let bobot_kosong = std::collections::HashMap::new();
+        assert_eq!(deformasi_titik_oleh_bone(titik, &bobot_kosong, &poses), titik);
+
+        // Bobot penuh: ikut berputar 90° ke kanan.
+        let bobot_penuh = std::collections::HashMap::from([("B - Uji".to_string(), 1.0)]);
+        let p = deformasi_titik_oleh_bone(titik, &bobot_penuh, &poses);
+        assert!((p[0] - 10.0).abs() < 1e-3 && p[1].abs() < 1e-3, "bobot penuh: {p:?}");
+
+        // Bobot 0.5: titik di tengah antara rest (0,-10) dan terputar (10,0).
+        let bobot_setengah = std::collections::HashMap::from([("B - Uji".to_string(), 0.5)]);
+        let p = deformasi_titik_oleh_bone(titik, &bobot_setengah, &poses);
+        assert!((p[0] - 5.0).abs() < 1e-3 && (p[1] + 5.0).abs() < 1e-3, "bobot 0.5: {p:?}");
+    }
+
+    #[test]
+    fn uji_target_bone_weight_paint() {
+        let mut b1 = DataBone::baru("B - Satu".to_string(), [0.0, 0.0], 10.0, 0.0);
+        b1.daftar_layer_terikat.push("Teeth Top".to_string());
+        let b2 = DataBone::baru("B - Dua".to_string(), [0.0, 0.0], 10.0, 0.0);
+        let daftar = vec![b1, b2];
+
+        // Pilihan user menang atas bone terpilih.
+        assert_eq!(
+            bone_target_weight_paint(&daftar, "Teeth Top", Some("B - Satu"), Some("B - Dua")),
+            Some("B - Dua".to_string())
+        );
+        // Bone terpilih di Hierarchy menang atas binding.
+        assert_eq!(
+            bone_target_weight_paint(&daftar, "Teeth Top", Some("B - Dua"), None),
+            Some("B - Dua".to_string())
+        );
+        // Tanpa pilihan: bone terikat ke layer.
+        assert_eq!(
+            bone_target_weight_paint(&daftar, "Teeth Top", None, None),
+            Some("B - Satu".to_string())
+        );
+        // Layer tanpa binding: fallback bone pertama; daftar kosong: None.
+        assert_eq!(
+            bone_target_weight_paint(&daftar, "Layer Lain", None, None),
+            Some("B - Satu".to_string())
+        );
+        assert_eq!(bone_target_weight_paint(&[], "Teeth Top", None, None), None);
+    }
+
+    #[test]
+    fn uji_weight_paint_memakai_posisi_rest() {
+        use crate::model::{SegitigaMesh, VertexMesh};
+        let mut mesh = DataMesh {
+            id_layer: "Teeth Top".to_string(),
+            lebar_layer: 100.0,
+            tinggi_layer: 100.0,
+            parameter: Default::default(),
+            daftar_vertex: vec![VertexMesh {
+                posisi_awal: [0.0, 0.0],
+                // Terdeformasi manual jauh dari rest; kuas di rest tetap mengenai.
+                posisi_saat_ini: [90.0, 90.0],
+                uv: [0.5, 0.5],
+                adalah_outline: false,
+                adalah_batas_siluet: false,
+                bobot_tulang: Default::default(),
+            }],
+            daftar_segitiga: Vec::<SegitigaMesh>::new(),
+            spline_mesh_linker_ke: None,
+        };
+        hitung_bobot_vertex(&mut mesh, "B - Uji", [0.0, 0.0], 10.0, 1.0, true);
+        let w = mesh.daftar_vertex[0].bobot_tulang["B - Uji"];
+        assert!((w - 1.0).abs() < 1e-3, "kuas di rest harus memberi bobot penuh: {w}");
+    }
+
+    #[test]
     fn uji_fk_topologis_child_dibuat_lebih_dulu() {
         let mut anak = DataBone::baru("B - Child".to_string(), [0.0, 0.0], 50.0, 0.0);
         anak.id_bone_induk = Some("B - Root".to_string());
@@ -297,6 +499,11 @@ mod tests {
 }
 
 /// Menghitung / mengaplikasikan kuas Weight Paint dari sebuah Bone ke titik-titik Vertex pada Mesh.
+///
+/// `pusat_kuas` dan radius harus berada di **koordinat lokal layer** yang sama
+/// dengan posisi vertex. Jarak diukur dari `posisi_awal` (rest/bind pose),
+/// karena bobot melekat pada vertex rest — bukan posisi yang sedang
+/// terdeformasi manual lewat Vertex God.
 pub fn hitung_bobot_vertex(
     mesh: &mut DataMesh,
     id_bone: &str,
@@ -307,8 +514,8 @@ pub fn hitung_bobot_vertex(
 ) {
     let r = radius_kuas.max(1.0);
     for vertex in &mut mesh.daftar_vertex {
-        let dx = vertex.posisi_saat_ini[0] - pusat_kuas[0];
-        let dy = vertex.posisi_saat_ini[1] - pusat_kuas[1];
+        let dx = vertex.posisi_awal[0] - pusat_kuas[0];
+        let dy = vertex.posisi_awal[1] - pusat_kuas[1];
         let jarak = (dx * dx + dy * dy).sqrt();
         if jarak <= r {
             let falloff = 1.0 - (jarak / r);

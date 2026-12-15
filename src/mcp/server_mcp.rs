@@ -4,14 +4,265 @@ use crate::model::{
     bangun_auto_mesh, batas_dunia_kanvas, validasi_nama_unik, DataGambarLayer, NodeHierarki,
     ParameterAutoMesh, ProyekAnimus, TipeNode, TipeInterpolasi, TrackAnimasi,
 };
+use crate::preferensi::{muat_pengaturan, simpan_pengaturan, PengaturanAplikasi};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-/// Port TCP server MCP di GUI Animus (indikator "MCP :7420" di toolbar).
+/// Port TCP bawaan server MCP di GUI Animus (indikator "MCP :7420" di toolbar).
+/// Dipakai sebagai fallback bila `settings.json` tidak ditemukan; nilai aktifnya
+/// dibaca dari Preferences lewat [`port_mcp_terdeteksi`].
 const PORT_MCP_GUI: u16 = 7420;
+
+/// Akar kandidat yang mungkin menyimpan `Preferences/settings.json`.
+///
+/// GUI memakai `current_dir` saat startup, sedangkan proses stdio `--mcp`
+/// yang di-launch OpenCode berjalan dengan `cwd` root proyek — keduanya bisa
+/// berbeda (mis. GUI dari `target/debug/*.exe` menulis ke
+/// `target/debug/Preferences`). Karena itu MCP memeriksa beberapa kandidat:
+/// `cwd`, folder exe, dan dua level di atas folder exe (root proyek untuk
+/// layout `target/{debug,release}`).
+fn kandidat_akar_preferensi() -> Vec<PathBuf> {
+    let mut hasil: Vec<PathBuf> = Vec::new();
+    let mut tambah = |p: PathBuf| {
+        let kunci = p.to_string_lossy().to_ascii_lowercase();
+        if !hasil
+            .iter()
+            .any(|x| x.to_string_lossy().to_ascii_lowercase() == kunci)
+        {
+            hasil.push(p);
+        }
+    };
+    if let Ok(cd) = std::env::current_dir() {
+        tambah(cd);
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            tambah(dir.to_path_buf());
+            tambah(dir.join("..").join(".."));
+            tambah(dir.join(".."));
+        }
+    }
+    hasil
+}
+
+/// Berkas `settings.json` kandidat yang benar-benar ada, terbaru lebih dulu.
+fn berkas_settings_kandidat() -> Vec<PathBuf> {
+    let mut berkas: Vec<(SystemTime, PathBuf)> = kandidat_akar_preferensi()
+        .iter()
+        .map(|akar| akar.join("Preferences").join("settings.json"))
+        .filter(|p| p.exists())
+        .filter_map(|p| {
+            let m = std::fs::metadata(&p).and_then(|m| m.modified()).ok()?;
+            Some((m, p))
+        })
+        .collect();
+    berkas.sort_by(|a, b| b.0.cmp(&a.0));
+    berkas.into_iter().map(|(_, p)| p).collect()
+}
+
+/// Pengaturan dari berkas settings kandidat yang paling baru diubah.
+/// Bila tidak ada berkas sama sekali, akar adalah `current_dir` dengan nilai bawaan.
+fn pengaturan_terbaru_mcp() -> (PathBuf, PengaturanAplikasi) {
+    if let Some(berkas) = berkas_settings_kandidat().first() {
+        if let Some(akar) = berkas
+            .parent()
+            .and_then(|p| p.parent())
+            .map(|p| p.to_path_buf())
+        {
+            return (akar.clone(), muat_pengaturan(&akar));
+        }
+    }
+    let akar = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let p = muat_pengaturan(&akar);
+    (akar, p)
+}
+
+/// Gabungan daftar recent Rig dari seluruh kandidat settings (terbaru lebih
+/// dulu, tanpa duplikat) — sumber yang sama dengan menu `Load Recent Rig` GUI.
+fn daftar_rig_terbaru_tergabung() -> Vec<String> {
+    let mut hasil: Vec<String> = Vec::new();
+    for berkas in berkas_settings_kandidat() {
+        if let Some(akar) = berkas.parent().and_then(|p| p.parent()) {
+            for jalur in muat_pengaturan(akar).recent_rig_files {
+                if !hasil.contains(&jalur) {
+                    hasil.push(jalur);
+                }
+            }
+        }
+    }
+    hasil
+}
+
+/// Catat Rig ke settings terbaru (dipakai mode stdio tanpa GUI; mode GUI
+/// menyerahkannya ke loop utama lewat `JembatanMcp`).
+fn catat_rig_terbaru_ke_settings(jalur: &Path) {
+    let (akar, mut pengaturan) = pengaturan_terbaru_mcp();
+    pengaturan.catat_rig_terbaru(jalur);
+    let _ = simpan_pengaturan(&akar, &pengaturan);
+}
+
+/// Port TCP GUI yang terdeteksi dari settings terbaru (fallback 7420).
+fn port_mcp_terdeteksi() -> u16 {
+    pengaturan_terbaru_mcp().1.port_mcp
+}
+
+/// Proyek dianggap kosong bila belum ada layer/bone/mesh sama sekali
+/// (folder root Character/Bone/Warp selalu ada sejak proyek dibuat).
+fn proyek_kosong(proyek: &ProyekAnimus) -> bool {
+    proyek.folder_character.daftar_anak.is_empty()
+        && proyek.daftar_bone.is_empty()
+        && proyek.peta_mesh.is_empty()
+        && proyek.daftar_warp_deformer.is_empty()
+}
+
+/// Kumpulkan ID semua node Raster Layer di subtree Character.
+fn kumpulkan_id_raster(node: &NodeHierarki, out: &mut Vec<String>) {
+    if node.data_gambar.is_some() {
+        out.push(node.id_unik.clone());
+    }
+    for anak in &node.daftar_anak {
+        kumpulkan_id_raster(anak, out);
+    }
+}
+
+/// Hitung seluruh node dalam satu subtree Hierarchy.
+fn hitung_node(node: &NodeHierarki) -> usize {
+    1 + node.daftar_anak.iter().map(hitung_node).sum::<usize>()
+}
+
+/// Ringkasan kondisi proyek saat ini untuk tool `get_project_summary` dan
+/// hasil `open_rig`, supaya AI bisa memutuskan proyek mana yang cocok.
+fn ringkasan_proyek_json(proyek: &ProyekAnimus, live_gui: bool) -> Value {
+    let mut layer_ids = Vec::new();
+    kumpulkan_id_raster(&proyek.folder_character, &mut layer_ids);
+    json!({
+        "document": proyek.nama_dokumen,
+        "canvas": { "width": proyek.lebar_kanvas, "height": proyek.tinggi_kanvas },
+        "live_gui": live_gui,
+        "is_empty_project": proyek_kosong(proyek),
+        "counts": {
+            "character_nodes": hitung_node(&proyek.folder_character),
+            "raster_layers": layer_ids.len(),
+            "bones": proyek.daftar_bone.len(),
+            "meshes": proyek.peta_mesh.len(),
+            "warp_deformers": proyek.daftar_warp_deformer.len(),
+            "spline_deformers": proyek.daftar_spline_deformer.len(),
+        },
+        "layer_ids": layer_ids,
+        "bone_ids": proyek.daftar_bone.iter().map(|b| b.id_unik.clone()).collect::<Vec<_>>(),
+        "recent_rigs": daftar_rig_terbaru_tergabung()
+            .iter()
+            .map(|p| json!({ "path": p, "exists": Path::new(p).exists() }))
+            .collect::<Vec<_>>(),
+    })
+}
+
+/// Metadata satu file Rig untuk `list_recent_rigs` (ringan; detail membaca
+/// nama dokumen, ukuran kanvas, dan jumlah layer/bone dari JSON file).
+fn metadata_rig_terbaru(jalur_teks: &str, indeks: usize, detail: bool) -> Value {
+    let jalur = Path::new(jalur_teks);
+    let mut entri = json!({
+        "index": indeks,
+        "path": jalur_teks,
+        "file_name": jalur.file_name().map(|n| n.to_string_lossy().to_string()),
+        "exists": jalur.exists(),
+    });
+    if let Ok(meta) = std::fs::metadata(jalur) {
+        entri["size_bytes"] = json!(meta.len());
+        if let Ok(m) = meta.modified() {
+            if let Ok(d) = m.duration_since(UNIX_EPOCH) {
+                entri["modified_unix_seconds"] = json!(d.as_secs());
+            }
+        }
+    }
+    if detail {
+        if let Ok(isi) = std::fs::read_to_string(jalur) {
+            if let Ok(v) = serde_json::from_str::<Value>(&isi) {
+                entri["document"] = v.get("nama_dokumen").cloned().unwrap_or(Value::Null);
+                entri["canvas"] = json!({
+                    "width": v.get("lebar_kanvas").cloned().unwrap_or(Value::Null),
+                    "height": v.get("tinggi_kanvas").cloned().unwrap_or(Value::Null),
+                });
+                entri["bone_count"] = json!(v
+                    .get("daftar_bone")
+                    .and_then(|x| x.as_array())
+                    .map(|a| a.len())
+                    .unwrap_or(0));
+                entri["warp_deformer_count"] = json!(v
+                    .get("daftar_warp_deformer")
+                    .and_then(|x| x.as_array())
+                    .map(|a| a.len())
+                    .unwrap_or(0));
+                fn hitung_node_json(node: &Value, sebagai_layer: bool) -> usize {
+                    let diri = if sebagai_layer {
+                        node.get("data_gambar")
+                            .map(|g| !g.is_null())
+                            .unwrap_or(false) as usize
+                    } else {
+                        1
+                    };
+                    diri + node
+                        .get("daftar_anak")
+                        .and_then(|a| a.as_array())
+                        .map(|arr| arr.iter().map(|c| hitung_node_json(c, sebagai_layer)).sum::<usize>())
+                        .unwrap_or(0)
+                }
+                if let Some(root) = v.get("folder_character") {
+                    entri["raster_layer_count"] = json!(hitung_node_json(root, true));
+                }
+            }
+        }
+    }
+    entri
+}
+
+/// Selesaikan path tujuan `open_rig` dari `path` / `recent_index` / `file_name`.
+fn path_open_rig(args: &Value) -> Result<PathBuf, (i32, String)> {
+    if let Some(p) = args.get("path").and_then(|v| v.as_str()) {
+        if !p.trim().is_empty() {
+            return Ok(PathBuf::from(p));
+        }
+    }
+    let recent = daftar_rig_terbaru_tergabung();
+    if let Some(i) = args.get("recent_index").and_then(|v| v.as_u64()) {
+        return recent
+            .get(i as usize)
+            .map(PathBuf::from)
+            .ok_or_else(|| {
+                (
+                    -32602,
+                    format!(
+                        "recent_index {} out of range ({} recent rig(s) available)",
+                        i,
+                        recent.len()
+                    ),
+                )
+            });
+    }
+    if let Some(nama) = args.get("file_name").and_then(|v| v.as_str()) {
+        if let Some(t) = recent.iter().find(|p| {
+            Path::new(p)
+                .file_name()
+                .map(|n| n.to_string_lossy() == *nama)
+                .unwrap_or(false)
+                || p.ends_with(nama)
+        }) {
+            return Ok(PathBuf::from(t));
+        }
+        return Err((
+            -32602,
+            format!("No recent rig matching file_name '{}'", nama),
+        ));
+    }
+    Err((
+        -32602,
+        "open_rig needs one of: path, recent_index, file_name (see list_recent_rigs)".to_string(),
+    ))
+}
 
 /// Membungkus pesan tool MCP sesuai skema `tools/call` result.
 fn hasil_teks(pesan: impl Into<String>) -> Value {
@@ -84,7 +335,7 @@ pub fn proses_permintaan_mcp_dengan_jembatan(
                 "name": "fikifow-animus-mcp",
                 "version": "0.1.0"
             },
-            "instructions": "FIKIFOW Animus MCP. Tools operate on the live editor at 127.0.0.1:7420 when it is running, otherwise on a local scratch project. Call get_hierarchy first to discover valid layer IDs before mutating them."
+            "instructions": "FIKIFOW Animus MCP. Tools operate on the live editor (127.0.0.1, port from Preferences, default 7420) when it is running, otherwise on a local scratch project. Workflow: call get_project_summary first — if is_empty_project is true or the project lacks what you need, call list_recent_rigs (detail:true to inspect contents) and open_rig to load a recent project (open_rig refuses to replace a non-empty project unless force:true). Call get_hierarchy to discover valid layer IDs before mutating them."
         })),
         "ping" => Ok(json!({})),
         "resources/list" => Ok(json!({ "resources": [] })),
@@ -95,6 +346,36 @@ pub fn proses_permintaan_mcp_dengan_jembatan(
                     "name": "get_hierarchy",
                     "description": "Read the full Hierarchy (Character, Bone, Warp Deformer) and canvas metadata.",
                     "inputSchema": { "type": "object", "properties": {} }
+                },
+                {
+                    "name": "get_project_summary",
+                    "description": "Summary of the currently open project: document name, canvas, whether it is empty (is_empty_project), counts of layers/bones/meshes/deformers, layer & bone IDs, and recent rig files. Call this first; if the project is empty or does not contain what you need, use list_recent_rigs + open_rig.",
+                    "inputSchema": { "type": "object", "properties": {} }
+                },
+                {
+                    "name": "list_recent_rigs",
+                    "description": "List .animus_rig files from File > Load Recent Rig (merged from all Preferences/settings.json candidates). Each entry has index, path, exists, size and modified time. Set detail:true to also parse document name, canvas size, layer/bone counts from each file. Use this to find a recent project that contains what you need before opening it.",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "detail": { "type": "boolean", "description": "Parse each rig file's document/canvas/layer/bone counts" }
+                        },
+                        "required": []
+                    }
+                },
+                {
+                    "name": "open_rig",
+                    "description": "Open a .animus_rig file into the live editor (or the MCP scratch project when the GUI is closed). Accepts path, recent_index, or file_name (see list_recent_rigs). SAFETY: refuses to replace a non-empty project unless force:true is passed — check get_project_summary first. On success the GUI resets its texture cache and switches its active file to the opened rig.",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "path": { "type": "string", "description": "Full or relative path to a .animus_rig file" },
+                            "recent_index": { "type": "integer", "description": "Index from list_recent_rigs" },
+                            "file_name": { "type": "string", "description": "File name to match against recent rigs, e.g. 'Mouth Animus.animus_rig'" },
+                            "force": { "type": "boolean", "description": "Allow replacing a non-empty current project (its unsaved in-memory changes are discarded; files on disk are untouched)" }
+                        },
+                        "required": []
+                    }
                 },
                 {
                     "name": "validate_layer_id",
@@ -282,6 +563,65 @@ fn eksekusi_tool_mcp(
             let mut indeks = 0usize;
             kembalikan_gambar_sementara(&mut proyek.folder_character, &mut gambar_lepas, &mut indeks);
             Ok(json!({ "content": [{ "type": "text", "text": ringkasan.to_string() }] }))
+        }
+        "get_project_summary" => Ok(hasil_teks(
+            ringkasan_proyek_json(proyek, jembatan.is_some()).to_string(),
+        )),
+        "list_recent_rigs" => {
+            let detail = args.get("detail").and_then(|v| v.as_bool()).unwrap_or(false);
+            let entri: Vec<Value> = daftar_rig_terbaru_tergabung()
+                .iter()
+                .enumerate()
+                .take(PengaturanAplikasi::BATAS_RIG_TERBARU)
+                .map(|(i, p)| metadata_rig_terbaru(p, i, detail))
+                .collect();
+            Ok(hasil_teks(
+                json!({ "recent_rigs": entri, "count": entri.len() }).to_string(),
+            ))
+        }
+        "open_rig" => {
+            let jalur = path_open_rig(args)?;
+            if !jalur.exists() {
+                return Err((
+                    -32602,
+                    format!("Rig file not found: {}", jalur.display()),
+                ));
+            }
+            if let Some(ext) = jalur.extension() {
+                if !ext.eq_ignore_ascii_case("animus_rig") {
+                    return Err((
+                        -32602,
+                        format!("Not an .animus_rig file: {}", jalur.display()),
+                    ));
+                }
+            }
+            let sebelumnya_kosong = proyek_kosong(proyek);
+            let dokumen_sebelumnya = proyek.nama_dokumen.clone();
+            let paksa = args.get("force").and_then(|v| v.as_bool()).unwrap_or(false);
+            if !sebelumnya_kosong && !paksa {
+                let mut ring = ringkasan_proyek_json(proyek, jembatan.is_some());
+                return Err((
+                    -32000,
+                    format!(
+                        "Refusing to replace non-empty project '{}' with '{}'. Call get_project_summary/list_recent_rigs first, and pass force:true only if discarding the current in-memory project is intended. Current summary: {}",
+                        dokumen_sebelumnya,
+                        jalur.display(),
+                        ring
+                    ),
+                ));
+            }
+            proyek
+                .muat_rig_dari_file(&jalur)
+                .map_err(|e| (-32000, format!("Failed to open rig '{}': {}", jalur.display(), e)))?;
+            match jembatan {
+                Some(j) => j.tandai_rig_dimuat_mcp(jalur.clone()),
+                None => catat_rig_terbaru_ke_settings(&jalur),
+            }
+            let mut ring = ringkasan_proyek_json(proyek, jembatan.is_some());
+            ring["opened_path"] = json!(jalur.to_string_lossy());
+            ring["previous_document"] = json!(dokumen_sebelumnya);
+            ring["previous_project_discarded"] = json!(!sebelumnya_kosong);
+            Ok(hasil_teks(ring.to_string()))
         }
         "validate_layer_id" => {
             let id_layer = args
@@ -821,10 +1161,12 @@ fn tangkap_sebelum_guard(jembatan: Option<&JembatanMcp>, baris_json: &str) -> Op
     })
 }
 
-/// Meneruskan satu permintaan ke GUI Animus yang sedang berjalan (MCP :7420).
+/// Meneruskan satu permintaan ke GUI Animus yang sedang berjalan.
+/// Port tujuan dibaca dari Preferences (`port_mcp`, default 7420) agar
+/// forwarder stdio tetap menemukan GUI Listener setelah port diganti user.
 /// Mengembalikan `None` bila GUI tidak aktif atau tidak merespons.
 fn teruskan_ke_gui(baris: &str) -> Option<String> {
-    let alamat: SocketAddr = format!("127.0.0.1:{}", PORT_MCP_GUI).parse().ok()?;
+    let alamat: SocketAddr = format!("127.0.0.1:{}", port_mcp_terdeteksi()).parse().ok()?;
     let mut aliran = TcpStream::connect_timeout(&alamat, Duration::from_millis(400)).ok()?;
     aliran.set_read_timeout(Some(Duration::from_secs(30))).ok()?;
     aliran.set_write_timeout(Some(Duration::from_secs(5))).ok()?;
@@ -1097,6 +1439,71 @@ mod tests {
         assert_eq!(state["available"], true);
         assert_eq!(state["lebar_kanvas"], 1280);
         assert_eq!(state["kursor_dunia"], serde_json::json!([124.5, -86.0]));
+    }
+
+    #[test]
+    fn uji_ringkas_proyek_dan_buka_rig() {
+        // `get_project_summary` pada proyek kosong harus jujur soal is_empty.
+        let mut kosong = ProyekAnimus::baru("Untitled Project - FIKIFOW");
+        let respon = proses_permintaan_mcp(
+            &mut kosong,
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_project_summary","arguments":{}}}"#,
+        );
+        let ring = teks_json(&respon);
+        assert_eq!(ring["is_empty_project"], true);
+        assert_eq!(ring["live_gui"], false);
+        assert_eq!(ring["counts"]["raster_layers"], 0);
+
+        // `list_recent_rigs` selalu menjawab dengan array (boleh kosong di mesin lain).
+        let mut proyek = proyek_uji();
+        let respon = proses_permintaan_mcp(
+            &mut proyek,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_recent_rigs","arguments":{"detail":true}}}"#,
+        );
+        let daftar = teks_json(&respon);
+        assert!(daftar["recent_rigs"].is_array());
+        assert_eq!(
+            daftar["count"].as_u64().unwrap() as usize,
+            daftar["recent_rigs"].as_array().unwrap().len()
+        );
+
+        // Proyek berisi TANPA force: open_rig wajib menolak dan tidak mengubah isi.
+        let respon = proses_permintaan_mcp(
+            &mut proyek,
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"open_rig","arguments":{"path":"Docs/Hair Test.animus_rig"}}}"#,
+        );
+        assert_eq!(respon["error"]["code"], -32000);
+        assert!(respon["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("force"));
+        assert!(proyek.apakah_layer_ada_di_character("Body"));
+
+        // Proyek kosong: open_rig memuat file dan ringkasannya berubah.
+        // Lewat jembatan GUI agar test tidak menulis settings.json asli mesin.
+        let jembatan = JembatanMcp::baru(egui::Context::default());
+        let respon = proses_permintaan_mcp_dengan_jembatan(
+            &mut kosong,
+            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"open_rig","arguments":{"path":"Docs/Hair Test.animus_rig"}}}"#,
+            Some(&jembatan),
+        );
+        let hasil = teks_json(&respon);
+        assert_eq!(hasil["is_empty_project"], false);
+        assert_eq!(hasil["previous_project_discarded"], false);
+        assert_eq!(hasil["live_gui"], true);
+        assert!(!kosong.daftar_bone.is_empty() || !kosong.folder_character.daftar_anak.is_empty());
+        // GUI loop utama wajib diberi tahu: path termuat untuk reset tekstur & jalur aktif.
+        let jalur = jembatan.ambil_rig_dimuat_mcp().expect("flag rig dimuat MCP terisi");
+        assert!(jalur.to_string_lossy().ends_with("Hair Test.animus_rig"));
+        assert!(jembatan.ambil_rig_dimuat_mcp().is_none(), "flag diambil sekali");
+
+        // Path tidak ada: ditolak dengan -32602.
+        let mut lain = ProyekAnimus::baru("Untitled Project - FIKIFOW");
+        let respon = proses_permintaan_mcp(
+            &mut lain,
+            r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"open_rig","arguments":{"path":"Docs/tidak-ada-xyz.animus_rig"}}}"#,
+        );
+        assert_eq!(respon["error"]["code"], -32602);
     }
 
     #[test]

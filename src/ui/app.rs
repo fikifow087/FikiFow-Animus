@@ -398,6 +398,21 @@ impl eframe::App for AplikasiAnimus {
         let proyek_bersama = Arc::clone(&self.proyek_bersama);
         let mut proyek = proyek_bersama.lock().unwrap();
 
+        // Rig baru dimuat lewat MCP (`open_rig`): selaraskan state GUI persis
+        // seperti File > Load Rig — reset cache tekstur, bersihkan riwayat,
+        // jadikan file ini aktif, dan catat ke daftar Load Recent Rig.
+        if let Some(jalur) = self.jembatan_mcp.ambil_rig_dimuat_mcp() {
+            self.state_ui.perlu_reset_cache_tekstur = true;
+            self.state_vp.tekstur_cache.clear();
+            self.riwayat.bersihkan();
+            self.catat_rig_terbaru(&jalur);
+            self.jalur_file_rig_aktif = Some(jalur.clone());
+            self.tandai_tersimpan(&proyek);
+            self.state_ui
+                .tambah_log("LOAD", format!("Loaded Rig via MCP from {:?}", jalur));
+            ctx.request_repaint();
+        }
+
         self.jalankan_keybind(ctx, &mut proyek);
 
         // Undo / Redo: snapshot diambil sekali di awal gesture (klik, drag, atau

@@ -1,10 +1,10 @@
 use crate::model::{
-    arah_bone_derajat, dunia_ke_piksel_kanvas, hitung_bobot_vertex, hitung_fk_rantai,
-    hitung_ik_dua_tulang,
-    mode_di_titik, pilih_layer_di_titik, posisi_lokal_ke_dunia, sudut_terhadap,
-    terapkan_drag_gizmo, titik_di_dalam_kanvas, DragGizmo, GeometriGizmo, ModeDragGizmo,
-    ModeKinematika, NodeHierarki, ProyekAnimus, RiwayatAksi, SnapGizmo, TipeNode,
-    PANJANG_BONE_MAKS,
+    arah_bone_derajat, bangun_pose_skinning, bone_target_weight_paint,
+    deformasi_titik_oleh_bone, dunia_ke_lokal, dunia_ke_piksel_kanvas, hitung_bobot_vertex,
+    hitung_fk_rantai, hitung_ik_dua_tulang, mode_di_titik, pilih_layer_di_titik,
+    posisi_lokal_ke_dunia, sudut_terhadap, terapkan_drag_gizmo, titik_di_dalam_kanvas, DragGizmo,
+    GeometriGizmo, ModeDragGizmo, ModeKinematika, NodeHierarki, ProyekAnimus, RiwayatAksi,
+    SnapGizmo, TipeNode, PANJANG_BONE_MAKS,
 };
 use crate::preferensi::{JenisTema, KonfigurasiTema, PengaturanAplikasi, PenyaringTampilan};
 use crate::ui::gl_renderer::{
@@ -661,6 +661,11 @@ pub fn gambar_viewport(
     let mut pending_uploads_gl: Vec<DataTeksturGlUpload> = Vec::new();
     let mut daftar_gambar_gl: Vec<PerintahGambarLayerGl> = Vec::new();
 
+    // Pose skinning bone dibangun sekali per frame (klon; pangkal bone asli
+    // tidak diubah di sini) dan dipakai semua jalur posisi vertex:
+    // tekstur mesh, wireframe, dan overlay Vertex God.
+    let pose_skinning = bangun_pose_skinning(&proyek.daftar_bone);
+
     for (node, opasitas_efektif) in &urutan_render {
         if !node.terlihat {
             continue;
@@ -682,8 +687,9 @@ pub fn gambar_viewport(
 
         // Kurva awal/saat ini disiapkan sekali per layer, bukan per vertex.
         let spline_siap = spline_opt.and_then(|s| s.siapkan_deformasi());
-        let hitung_posisi_vertex = |v_pos: [f32; 2]| -> Pos2 {
+        let hitung_posisi_vertex = |v_pos: [f32; 2], bobot: &HashMap<String, f32>| -> Pos2 {
             let mut p = posisi_lokal_ke_dunia(node, v_pos);
+            p = deformasi_titik_oleh_bone(p, bobot, &pose_skinning);
             if let Some(siap) = spline_siap.as_ref() {
                 p = siap.deformasi(p);
             } else if let Some(sp) = spline_opt {
@@ -711,6 +717,9 @@ pub fn gambar_viewport(
                     m.daftar_vertex.iter().any(|v| {
                         (v.posisi_saat_ini[0] - v.posisi_awal[0]).abs() > 1e-3
                             || (v.posisi_saat_ini[1] - v.posisi_awal[1]).abs() > 1e-3
+                            // Vertex berbobot bone harus dirender sebagai mesh
+                            // bertekstur agar ikut bergerak saat bone diputar.
+                            || v.bobot_tulang.values().any(|w| *w > 1e-3)
                     })
                 });
 
@@ -741,7 +750,7 @@ pub fn gambar_viewport(
                 if let (true, Some(mesh)) = (sedang_terdeformasi, mesh_opt) {
                     cmd.vertices.reserve(mesh.daftar_vertex.len());
                     for v in &mesh.daftar_vertex {
-                        let p = hitung_posisi_vertex(v.posisi_saat_ini);
+                        let p = hitung_posisi_vertex(v.posisi_saat_ini, &v.bobot_tulang);
                         cmd.vertices.push(VertexKanvasGl {
                             pos: [p.x, p.y],
                             uv: v.uv,
@@ -769,7 +778,7 @@ pub fn gambar_viewport(
                             let fx = ix as f32 / div as f32;
                             let lx = (fx - 0.5) * w_lokal;
                             let ly = (fy - 0.5) * h_lokal;
-                            let p = hitung_posisi_vertex([lx, ly]);
+                            let p = hitung_posisi_vertex([lx, ly], &HashMap::new());
                             cmd.vertices.push(VertexKanvasGl {
                                 pos: [p.x, p.y],
                                 uv: [fx, fy],
@@ -823,7 +832,7 @@ pub fn gambar_viewport(
                         egui_mesh.vertices.reserve(mesh.daftar_vertex.len());
                         for v in &mesh.daftar_vertex {
                             egui_mesh.vertices.push(egui::epaint::Vertex {
-                                pos: hitung_posisi_vertex(v.posisi_saat_ini),
+                                pos: hitung_posisi_vertex(v.posisi_saat_ini, &v.bobot_tulang),
                                 uv: Pos2::new(v.uv[0], v.uv[1]),
                                 color: tint_premul,
                             });
@@ -853,7 +862,7 @@ pub fn gambar_viewport(
                                 let lx = (fx - 0.5) * w_lokal;
                                 let ly = (fy - 0.5) * h_lokal;
                                 egui_mesh.vertices.push(egui::epaint::Vertex {
-                                    pos: hitung_posisi_vertex([lx, ly]),
+                                    pos: hitung_posisi_vertex([lx, ly], &HashMap::new()),
                                     uv: Pos2::new(fx, fy),
                                     color: tint_premul,
                                 });
@@ -963,8 +972,9 @@ pub fn gambar_viewport(
 
         // Kurva awal/saat ini disiapkan sekali per layer, bukan per vertex.
         let spline_siap = spline_opt.and_then(|s| s.siapkan_deformasi());
-        let hitung_posisi_vertex = |v_pos: [f32; 2]| -> Pos2 {
+        let hitung_posisi_vertex = |v_pos: [f32; 2], bobot: &HashMap<String, f32>| -> Pos2 {
             let mut p = posisi_lokal_ke_dunia(node, v_pos);
+            p = deformasi_titik_oleh_bone(p, bobot, &pose_skinning);
             if let Some(siap) = spline_siap.as_ref() {
                 p = siap.deformasi(p);
             } else if let Some(sp) = spline_opt {
@@ -990,9 +1000,9 @@ pub fn gambar_viewport(
             );
 
             for tri in &mesh.daftar_segitiga {
-                let p0 = hitung_posisi_vertex(mesh.daftar_vertex[tri.indeks[0]].posisi_saat_ini);
-                let p1 = hitung_posisi_vertex(mesh.daftar_vertex[tri.indeks[1]].posisi_saat_ini);
-                let p2 = hitung_posisi_vertex(mesh.daftar_vertex[tri.indeks[2]].posisi_saat_ini);
+                let p0 = hitung_posisi_vertex(mesh.daftar_vertex[tri.indeks[0]].posisi_saat_ini, &mesh.daftar_vertex[tri.indeks[0]].bobot_tulang);
+                let p1 = hitung_posisi_vertex(mesh.daftar_vertex[tri.indeks[1]].posisi_saat_ini, &mesh.daftar_vertex[tri.indeks[1]].bobot_tulang);
+                let p2 = hitung_posisi_vertex(mesh.daftar_vertex[tri.indeks[2]].posisi_saat_ini, &mesh.daftar_vertex[tri.indeks[2]].bobot_tulang);
                 painter_kerja.line_segment([p0, p1], Stroke::new(1.0_f32, warna_kawat));
                 painter_kerja.line_segment([p1, p2], Stroke::new(1.0_f32, warna_kawat));
                 painter_kerja.line_segment([p2, p0], Stroke::new(1.0_f32, warna_kawat));
@@ -1003,7 +1013,7 @@ pub fn gambar_viewport(
                 .daftar_vertex
                 .iter()
                 .filter(|v| v.adalah_outline)
-                .map(|v| hitung_posisi_vertex(v.posisi_saat_ini))
+                .map(|v| hitung_posisi_vertex(v.posisi_saat_ini, &v.bobot_tulang))
                 .collect();
             if titik_outline_layar.len() >= 3 {
                 let warna_garis_outline = if terpilih {
@@ -1036,12 +1046,27 @@ pub fn gambar_viewport(
             if tampilkan_titik_vertex
                 && state_ui.mode_toolbox_viewport != ModeToolBoxViewport::VertexGod
             {
+                // Pewarnaan Weight Paint menampilkan bobot bone TARGET saja
+                // (bukan maksimum semua bone), agar sapuan kuas langsung terlihat.
+                let bone_target_tampil = if state_ui.alat_aktif == AlatViewport::WeightPaint {
+                    bone_target_weight_paint(
+                        &proyek.daftar_bone,
+                        &node.id_unik,
+                        proyek.id_terpilih.as_deref(),
+                        state_ui.bone_weight_paint_terpilih.as_deref(),
+                    )
+                } else {
+                    None
+                };
                 for v in &mesh.daftar_vertex {
-                    let p_layar = hitung_posisi_vertex(v.posisi_saat_ini);
-                    let bobot_maks = v.bobot_tulang.values().copied().fold(0.0f32, f32::max);
+                    let p_layar = hitung_posisi_vertex(v.posisi_saat_ini, &v.bobot_tulang);
+                    let bobot_tampil = bone_target_tampil
+                        .as_ref()
+                        .map(|id| v.bobot_tulang.get(id).copied().unwrap_or(0.0))
+                        .unwrap_or(0.0);
                     if state_ui.alat_aktif == AlatViewport::WeightPaint {
-                        let merah = (bobot_maks * 255.0) as u8;
-                        let biru = ((1.0 - bobot_maks) * 255.0) as u8;
+                        let merah = (bobot_tampil * 255.0) as u8;
+                        let biru = ((1.0 - bobot_tampil) * 255.0) as u8;
                         painter_kerja.circle_filled(
                             p_layar,
                             3.0_f32,
@@ -1109,8 +1134,9 @@ pub fn gambar_viewport(
                     .find(|w| w.daftar_layer_terikat.contains(&id_layer))
                     .cloned();
                 let spline_siap = spline_opt.as_ref().and_then(|s| s.siapkan_deformasi());
-                let hitung = |v_pos: [f32; 2]| -> Pos2 {
+                let hitung = |v_pos: [f32; 2], bobot: &HashMap<String, f32>| -> Pos2 {
                     let mut p = posisi_lokal_ke_dunia(&node, v_pos);
+                    p = deformasi_titik_oleh_bone(p, bobot, &pose_skinning);
                     if let Some(siap) = spline_siap.as_ref() {
                         p = siap.deformasi(p);
                     } else if let Some(sp) = spline_opt.as_ref() {
@@ -1126,7 +1152,7 @@ pub fn gambar_viewport(
                     let mut kandidat: Option<(usize, f32)> = None;
                     if let Some(pos_ptr) = respon_vp.hover_pos().or(pointer_pos) {
                         for (idx, v) in mesh.daftar_vertex.iter().enumerate() {
-                            let jarak = pos_ptr.distance(hitung(v.posisi_saat_ini));
+                            let jarak = pos_ptr.distance(hitung(v.posisi_saat_ini, &v.bobot_tulang));
                             if jarak <= 12.0 && kandidat.map_or(true, |(_, j)| jarak < j) {
                                 kandidat = Some((idx, jarak));
                             }
@@ -1135,7 +1161,7 @@ pub fn gambar_viewport(
                     state_ui.vertex_hover_mesh = kandidat.map(|(i, _)| i);
                 }
                 for (idx, v) in mesh.daftar_vertex.iter().enumerate() {
-                    let p = hitung(v.posisi_saat_ini);
+                    let p = hitung(v.posisi_saat_ini, &v.bobot_tulang);
                     let hover = state_ui.vertex_hover_mesh == Some(idx);
                     let drag = state_ui.vertex_drag_mesh == Some(idx);
                     let (radius, warna_isi, warna_tepi) = if drag {
@@ -1180,18 +1206,31 @@ pub fn gambar_viewport(
         if state_ui.alat_aktif == AlatViewport::WeightPaint
             && (respon_vp.clicked() || respon_vp.dragged_by(egui::PointerButton::Primary))
         {
-            if let Some(id_bone) = proyek
-                .daftar_bone
-                .first()
-                .map(|b| b.id_unik.clone())
-            {
-                if let Some(id_terpilih) = proyek.id_terpilih.clone() {
+            if let Some(id_terpilih) = proyek.id_terpilih.clone() {
+                let id_bone = bone_target_weight_paint(
+                    &proyek.daftar_bone,
+                    &id_terpilih,
+                    proyek.id_terpilih.as_deref(),
+                    state_ui.bone_weight_paint_terpilih.as_deref(),
+                );
+                if let (Some(id_bone), Some(node)) = (
+                    id_bone,
+                    proyek.folder_character.cari_node(&id_terpilih).cloned(),
+                ) {
+                    // Kuas bekerja di ruang LOKAL layer (posisi vertex), bukan
+                    // dunia — tanpa konversi ini sapuan tidak pernah mengenai
+                    // vertex layer yang posisinya tidak di origin kanvas.
+                    let pusat_lokal = dunia_ke_lokal(&node, pos_dunia);
+                    let skala = node.transformasi.skala;
+                    let skala_xy = (skala[0].abs() * skala[1].abs()).sqrt();
+                    let radius_lokal = state_ui.radius_kuas_weight
+                        / if skala_xy > 1e-3 { skala_xy } else { 1.0 };
                     if let Some(mesh) = proyek.peta_mesh.get_mut(&id_terpilih) {
                         hitung_bobot_vertex(
                             mesh,
                             &id_bone,
-                            pos_dunia,
-                            state_ui.radius_kuas_weight,
+                            pusat_lokal,
+                            radius_lokal,
                             state_ui.kekuatan_kuas_weight,
                             state_ui.tambah_bobot_weight,
                         );
@@ -1276,6 +1315,7 @@ pub fn gambar_viewport(
                         let mut kandidat: Option<(usize, f32)> = None;
                         for (idx, v) in mesh.daftar_vertex.iter().enumerate() {
                             let mut p = posisi_lokal_ke_dunia(&node, v.posisi_saat_ini);
+                            p = deformasi_titik_oleh_bone(p, &v.bobot_tulang, &pose_skinning);
                             if let Some(siap) = spline_siap.as_ref() {
                                 p = siap.deformasi(p);
                             } else if let Some(sp) = spline_opt.as_ref() {

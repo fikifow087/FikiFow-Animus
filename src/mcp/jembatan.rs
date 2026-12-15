@@ -279,6 +279,10 @@ pub struct JembatanMcp {
     permintaan: Arc<Mutex<Option<PermintaanTangkapan>>>,
     /// Serialisasi permintaan tangkapan agar dua klien tidak saling menimpa.
     sesi: Arc<Mutex<()>>,
+    /// Path `.animus_rig` yang baru dimuat lewat tool MCP `open_rig`; diambil
+    /// sekali oleh loop utama GUI untuk menyelaraskan cache tekstur, jalur
+    /// file aktif, riwayat undo, dan daftar recent GUI.
+    rig_dimuat_mcp: Arc<Mutex<Option<std::path::PathBuf>>>,
 }
 
 impl JembatanMcp {
@@ -288,6 +292,7 @@ impl JembatanMcp {
             ctx,
             info: Arc::new(Mutex::new(InfoViewportMcp::default())),
             permintaan: Arc::new(Mutex::new(None)),
+            rig_dimuat_mcp: Arc::new(Mutex::new(None)),
             sesi: Arc::new(Mutex::new(())),
         }
     }
@@ -298,6 +303,23 @@ impl JembatanMcp {
             .lock()
             .map(|i| i.clone())
             .unwrap_or_default()
+    }
+
+    /// Tandai bahwa sebuah file Rig baru saja dimuat lewat MCP (tool `open_rig`).
+    ///
+    /// Loop utama GUI mengambil tanda ini sekali per frame
+    /// ([`ambil_rig_dimuat_mcp`](Self::ambil_rig_dimuat_mcp)) lalu mereset cache
+    /// tekstur, membersihkan riwayat undo, dan menjadikan file ini file aktif.
+    pub fn tandai_rig_dimuat_mcp(&self, jalur: std::path::PathBuf) {
+        if let Ok(mut slot) = self.rig_dimuat_mcp.lock() {
+            *slot = Some(jalur);
+        }
+        self.ctx.request_repaint();
+    }
+
+    /// Ambil (dan kosongkan) path Rig yang dimuat lewat MCP sejak frame terakhir.
+    pub fn ambil_rig_dimuat_mcp(&self) -> Option<std::path::PathBuf> {
+        self.rig_dimuat_mcp.lock().ok().and_then(|mut s| s.take())
     }
 
     /// Mode tangkapan yang sedang menunggu (dipakai GUI untuk menyembunyikan overlay).

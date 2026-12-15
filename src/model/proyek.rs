@@ -136,6 +136,14 @@ impl ProyekAnimus {
             for v in &mesh.daftar_vertex {
                 hash_titik(&mut hasher, &v.posisi_awal);
                 hash_titik(&mut hasher, &v.posisi_saat_ini);
+                // Bobot Weight Paint (per bone, urut ID agar sidik stabil)
+                // ikut menentukan status Unsaved Changes.
+                let mut id_bobot: Vec<&String> = v.bobot_tulang.keys().collect();
+                id_bobot.sort();
+                for id_bone in id_bobot {
+                    id_bone.hash(&mut hasher);
+                    hash_f32(&mut hasher, v.bobot_tulang[id_bone]);
+                }
             }
             for t in &mesh.daftar_segitiga {
                 t.indeks.hash(&mut hasher);

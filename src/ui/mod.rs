@@ -123,6 +123,9 @@ pub struct StateAntarmuka {
     /// Tampilkan & kendalikan Spline Deformer (kurva/pin) di Viewport.
     /// Saat OFF, deformasi mesh tetap berlaku tetapi gizmo spline disembunyikan.
     pub tampilkan_spline_god: bool,
+    /// Bone target Weight Paint pilihan user (Inspector); `None` = otomatis
+    /// (bone terpilih / bone terikat layer / bone pertama).
+    pub bone_weight_paint_terpilih: Option<String>,
     /// Indeks vertex yang sedang di-hover (mode Vertex God).
     pub vertex_hover_mesh: Option<usize>,
     /// Indeks vertex yang sedang di-drag (mode Vertex God).
@@ -170,6 +173,7 @@ impl Default for StateAntarmuka {
             alat_aktif: AlatViewport::Select,
             radius_kuas_weight: 35.0,
             kekuatan_kuas_weight: 0.35,
+            bone_weight_paint_terpilih: None,
             tambah_bobot_weight: true,
             jendela_clipping_mask_untuk: None,
             jendela_bind_to_layer_untuk: None,

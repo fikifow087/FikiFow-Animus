@@ -1,6 +1,6 @@
 use crate::model::{
-    bangun_auto_mesh_dengan_mask, normalisasi_sudut_derajat, pisahkan_prefix_bone,
-    ModeKinematika, ProyekAnimus, TipeBezier, TipeNode, PANJANG_BONE_MAKS,
+    bangun_auto_mesh_dengan_mask, bone_target_weight_paint, normalisasi_sudut_derajat,
+    pisahkan_prefix_bone, ModeKinematika, ProyekAnimus, TipeBezier, TipeNode, PANJANG_BONE_MAKS,
 };
 use crate::ui::{AlatViewport, StateAntarmuka};
 use egui::{Color32, RichText, Ui};
@@ -485,6 +485,65 @@ fn gambar_inspector_layer(
                             .text("Strength"),
                     );
                     ui.checkbox(&mut state_ui.tambah_bobot_weight, "Add Weight (unchecked = Subtract)");
+
+                    // Bone yang sedang dilukis: pilihan eksplisit > bone terpilih >
+                    // bone terikat layer ini > bone pertama.
+                    let target_otomatis = bone_target_weight_paint(
+                        &proyek.daftar_bone,
+                        id_layer,
+                        proyek.id_terpilih.as_deref(),
+                        state_ui.bone_weight_paint_terpilih.as_deref(),
+                    );
+                    let teks_target = match &state_ui.bone_weight_paint_terpilih {
+                        Some(id) if proyek.daftar_bone.iter().any(|b| &b.id_unik == id) => {
+                            id.clone()
+                        }
+                        _ => target_otomatis
+                            .clone()
+                            .map(|id| format!("{id} (auto)"))
+                            .unwrap_or_else(|| "No bone yet".to_string()),
+                    };
+                    let mut pilihan_bone: Option<Option<String>> = None;
+                    egui::ComboBox::from_id_salt("combo_bone_weight_paint")
+                        .selected_text(teks_target)
+                        .show_ui(ui, |ui| {
+                            if ui
+                                .selectable_label(
+                                    state_ui.bone_weight_paint_terpilih.is_none(),
+                                    "Auto (selected / bound bone)",
+                                )
+                                .clicked()
+                            {
+                                pilihan_bone = Some(None);
+                            }
+                            for bone in &proyek.daftar_bone {
+                                let terikat = bone
+                                    .daftar_layer_terikat
+                                    .iter()
+                                    .any(|l| l == id_layer);
+                                let label = if terikat {
+                                    format!("{} (bound)", bone.id_unik)
+                                } else {
+                                    bone.id_unik.clone()
+                                };
+                                if ui
+                                    .selectable_label(
+                                        state_ui.bone_weight_paint_terpilih.as_deref()
+                                            == Some(bone.id_unik.as_str()),
+                                        label,
+                                    )
+                                    .clicked()
+                                {
+                                    pilihan_bone = Some(Some(bone.id_unik.clone()));
+                                }
+                            }
+                        });
+                    if let Some(pilihan) = pilihan_bone {
+                        state_ui.bone_weight_paint_terpilih = pilihan;
+                    }
+                    if target_otomatis.is_none() {
+                        ui.label("Create a Bone first, then paint its weights here.");
+                    }
                 }
             });
     }
