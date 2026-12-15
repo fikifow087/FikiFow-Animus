@@ -2,6 +2,7 @@ use crate::model::{
     bangun_auto_mesh_dengan_mask, bone_target_weight_paint, normalisasi_sudut_derajat,
     pisahkan_prefix_bone, ModeKinematika, ProyekAnimus, TipeBezier, TipeNode, PANJANG_BONE_MAKS,
 };
+use crate::ui::viewport::warna_bobot;
 use crate::ui::{AlatViewport, StateAntarmuka};
 use egui::{Color32, RichText, Ui};
 
@@ -541,6 +542,36 @@ fn gambar_inspector_layer(
                     if let Some(pilihan) = pilihan_bone {
                         state_ui.bone_weight_paint_terpilih = pilihan;
                     }
+                    // Legenda ramp bobot: biru 0.0 -> merah murni 1.0 (sama seperti
+                    // warna titik vertex & ramp di Viewport).
+                    ui.label("Weight at vertex:");
+                    let (rect_legenda, _) = ui.allocate_exact_size(
+                        egui::Vec2::new(190.0, 10.0),
+                        egui::Sense::hover(),
+                    );
+                    let painter_legenda = ui.painter();
+                    let langkah = 40;
+                    for i in 0..langkah {
+                        let t0 = i as f32 / langkah as f32;
+                        let t1 = (i + 1) as f32 / langkah as f32;
+                        let x0 = rect_legenda.min.x + t0 * rect_legenda.width();
+                        let x1 = rect_legenda.min.x + t1 * rect_legenda.width();
+                        painter_legenda.rect_filled(
+                            egui::Rect::from_min_max(
+                                egui::Pos2::new(x0, rect_legenda.min.y),
+                                egui::Pos2::new(x1, rect_legenda.max.y),
+                            ),
+                            0.0,
+                            warna_bobot((t0 + t1) * 0.5),
+                        );
+                    }
+                    ui.horizontal(|ui| {
+                        ui.label("0.0");
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label("1.0 (pure red)");
+                        });
+                    });
+
                     if target_otomatis.is_none() {
                         ui.label("Create a Bone first, then paint its weights here.");
                     }

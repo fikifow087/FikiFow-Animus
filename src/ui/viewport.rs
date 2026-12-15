@@ -1076,6 +1076,30 @@ pub fn gambar_viewport(
                 } else {
                     None
                 };
+                // Vertex terdekat dari kursor (layer terpilih saja) untuk label angka hover.
+                let hover_terdekat: Option<(Pos2, f32)> =
+                    if state_ui.alat_aktif == AlatViewport::WeightPaint && terpilih {
+                        respon_vp.hover_pos().and_then(|hover| {
+                            mesh.daftar_vertex
+                                .iter()
+                                .map(|v| {
+                                    let p = hitung_posisi_vertex(
+                                        v.posisi_saat_ini,
+                                        &v.bobot_tulang,
+                                    );
+                                    let w = bone_target_tampil
+                                        .as_ref()
+                                        .map(|id| v.bobot_tulang.get(id).copied().unwrap_or(0.0))
+                                        .unwrap_or(0.0);
+                                    (hover.distance(p), p, w)
+                                })
+                                .filter(|(d, _, _)| *d < 16.0)
+                                .min_by(|a, b| a.0.total_cmp(&b.0))
+                                .map(|(_, p, w)| (p, w))
+                        })
+                    } else {
+                        None
+                    };
                 for v in &mesh.daftar_vertex {
                     let p_layar = hitung_posisi_vertex(v.posisi_saat_ini, &v.bobot_tulang);
                     let bobot_tampil = bone_target_tampil
@@ -1083,12 +1107,12 @@ pub fn gambar_viewport(
                         .map(|id| v.bobot_tulang.get(id).copied().unwrap_or(0.0))
                         .unwrap_or(0.0);
                     if state_ui.alat_aktif == AlatViewport::WeightPaint {
-                        let merah = (bobot_tampil * 255.0) as u8;
-                        let biru = ((1.0 - bobot_tampil) * 255.0) as u8;
-                        painter_kerja.circle_filled(
+                        let warna = warna_bobot(bobot_tampil);
+                        painter_kerja.circle_filled(p_layar, 4.2_f32, warna);
+                        painter_kerja.circle_stroke(
                             p_layar,
-                            3.0_f32,
-                            Color32::from_rgb(merah, 80, biru),
+                            4.2_f32,
+                            Stroke::new(1.0, Color32::from_rgba_unmultiplied(20, 20, 20, 180)),
                         );
                     } else if v.adalah_outline {
                         painter_kerja.circle_filled(
@@ -1128,6 +1152,35 @@ pub fn gambar_viewport(
                             ),
                         );
                     }
+                }
+                // Label angka bobot pada vertex terdekat dari kursor.
+                if let Some((p_hover, w_hover)) = hover_terdekat {
+                    painter_kerja.circle_stroke(
+                        p_hover,
+                        6.5_f32,
+                        Stroke::new(1.5, Color32::WHITE),
+                    );
+                    let teks = match &bone_target_tampil {
+                        Some(id) => format!("{id}: {:.0}%", w_hover * 100.0),
+                        None => format!("{:.0}%", w_hover * 100.0),
+                    };
+                    let lebar_teks = teks.chars().count() as f32 * 7.2 + 10.0;
+                    let rect_label = Rect::from_min_size(
+                        p_hover + Vec2::new(10.0, -10.0),
+                        Vec2::new(lebar_teks, 18.0),
+                    );
+                    painter_kerja.rect_filled(
+                        rect_label,
+                        3.0,
+                        Color32::from_rgba_unmultiplied(0, 0, 0, 190),
+                    );
+                    painter_kerja.text(
+                        rect_label.left_center() + Vec2::new(5.0, 0.0),
+                        egui::Align2::LEFT_CENTER,
+                        teks,
+                        egui::FontId::monospace(11.0),
+                        Color32::WHITE,
+                    );
                 }
             }
         }
@@ -2284,6 +2337,30 @@ fn info_gizmo_terpilih(
     })
 }
 
+/// Ramp warna bobot Weight Paint standar (seperti Blender):
+/// 0.0 biru murni → 0.25 cyan → 0.5 hijau → 0.75 kuning → **1.0 merah murni**.
+/// Dipakai titik vertex maupun legenda Inspector agar nilai terbaca konsisten.
+pub fn warna_bobot(bobot: f32) -> Color32 {
+    const STOP: [(f32, [u8; 3]); 5] = [
+        (0.0, [0, 0, 255]),
+        (0.25, [0, 255, 255]),
+        (0.5, [0, 230, 0]),
+        (0.75, [255, 230, 0]),
+        (1.0, [255, 0, 0]),
+    ];
+    let w = bobot.clamp(0.0, 1.0);
+    for pasangan in STOP.windows(2) {
+        let (t0, c0) = pasangan[0];
+        let (t1, c1) = pasangan[1];
+        if w <= t1 {
+            let f = if t1 > t0 { (w - t0) / (t1 - t0) } else { 0.0 };
+            let campur = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * f).round() as u8;
+            return Color32::from_rgb(campur(c0[0], c1[0]), campur(c0[1], c1[1]), campur(c0[2], c1[2]));
+        }
+    }
+    Color32::from_rgb(255, 0, 0)
+}
+
 /// UV render satu vertex mesh.
 ///
 /// Mesh lama menyimpan UV yang di-clamp ke 0..=1; vertex cincin siluet yang
@@ -2860,6 +2937,20 @@ mod tests {
         let (uv, alfa) = uv_render_vertex(&v, &mesh);
         assert_eq!(uv, [0.25, 0.75]);
         assert_eq!(alfa, 1.0);
+    }
+
+    #[test]
+    fn uji_ramp_warna_bobot() {
+        // Ujung ramp eksak: 0 biru murni, 1.0 merah murni (bukan oranye).
+        assert_eq!(warna_bobot(0.0), Color32::from_rgb(0, 0, 255));
+        assert_eq!(warna_bobot(1.0), Color32::from_rgb(255, 0, 0));
+        assert_eq!(warna_bobot(0.5), Color32::from_rgb(0, 230, 0));
+        // Di luar rentang di-clamp.
+        assert_eq!(warna_bobot(-1.0), warna_bobot(0.0));
+        assert_eq!(warna_bobot(2.0), warna_bobot(1.0));
+        // 0.75 kuning vs 1.0 merah murni dibedakan kanal hijau 230 -> 0.
+        assert_eq!(warna_bobot(0.75), Color32::from_rgb(255, 230, 0));
+        assert_eq!(warna_bobot(1.0).g(), 0);
     }
 
     #[test]
