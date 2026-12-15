@@ -29,6 +29,7 @@ cargo +stable-x86_64-pc-windows-gnu build --release
 - **Penamaan internal Rust**: Bahasa Indonesia untuk variabel, fungsi, struct, dan komentar (mis. `NodeHierarki`, `ProyekAnimus`, `daftar_warp_deformer`).
 - **Istilah teknis grafis/animasi**: Tetap gunakan bahasa Inggris standar (`Mesh`, `Bone`, `FK`, `IK`, `Warp Deformer`, `Spline Deformer`, `Clipping Mask`, `Dopesheet`, `Weight Paint`).
 - **Seluruh teks UI**: 100% **English** (menu, tombol, label inspector, log konsol UI).
+- **Judul + Summary Commit (WAJIB setiap selesai perbaikan)**: Di akhir setiap respons perbaikan/fitur, AI wajib mencantumkan blok siap-copas berisi **Judul commit** (satu baris, gaya title-case ringkas seperti riwayat commit proyek) dan **Commit summary/description** (penjelasan perubahan: akar masalah + yang diubah + berkas utama) agar user tinggal menempelkannya ke GitKraken/Git. Jangan hanya menyebut "sudah diperbaiki" tanpa blok commit ini.
 - **Immutable Root Folders**: `Character`, `Bone`, dan `Warp Deformer` adalah folder root sistem — tidak boleh bisa dihapus oleh user, dan ditampilkan berwarna merah di panel Hierarchy (`src/ui/hierarki_panel.rs`).
 
 ---
