@@ -102,3 +102,31 @@ impl Default for DataDopesheet {
         }
     }
 }
+
+impl DataDopesheet {
+    /// Menambah atau memperbarui keyframe pada track `(id_target, nama_properti)`.
+    pub fn tambah_atau_perbarui_keyframe(
+        &mut self,
+        id_target: &str,
+        nama_properti: &str,
+        frame: u32,
+        nilai: f32,
+        interpolasi: TipeInterpolasi,
+    ) {
+        if let Some(track) = self
+            .daftar_track
+            .iter_mut()
+            .find(|t| t.id_target == id_target && t.nama_properti == nama_properti)
+        {
+            track.tambah_atau_perbarui_keyframe(frame, nilai, interpolasi);
+        } else {
+            let mut track = TrackAnimasi {
+                id_target: id_target.to_string(),
+                nama_properti: nama_properti.to_string(),
+                daftar_keyframe: Vec::new(),
+            };
+            track.tambah_atau_perbarui_keyframe(frame, nilai, interpolasi);
+            self.daftar_track.push(track);
+        }
+    }
+}

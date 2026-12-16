@@ -1,7 +1,8 @@
 use crate::model::{
-    buat_id_otomatis, normalisasi_sudut_derajat, validasi_nama_unik, DataBone, DataDopesheet,
-    DataMesh, DataSplineDeformer, DataWarpDeformer, JenisAutoPrefix, KategoriRoot, NodeHierarki,
-    PinSpline, TipeNode,
+    buat_id_otomatis, evaluasi_driver_parameter, normalisasi_sudut_derajat,
+    terapkan_semua_blend_shape, validasi_nama_unik, DataBone, DataDopesheet, DataMesh,
+    DataSplineDeformer, DataWarpDeformer, JenisAutoPrefix, KategoriRoot, LayoutBentoBlendShape,
+    NodeHierarki, ParameterBlendShape, PinSpline, TipeNode,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
@@ -34,6 +35,10 @@ pub struct DataSimpananRig {
     /// setelah user mengedit Dopesheet. `default` menjaga file `.animus_rig` lama tetap terbaca.
     #[serde(default)]
     pub dopesheet: DataDopesheet,
+    #[serde(default)]
+    pub daftar_blend_shape: Vec<ParameterBlendShape>,
+    #[serde(default)]
+    pub layout_bento_blend_shape: LayoutBentoBlendShape,
 }
 
 /// Format file simpanan khusus Animating Mode (hanya data animasi & keyframe).
@@ -59,6 +64,8 @@ pub struct ProyekAnimus {
     pub daftar_warp_deformer: Vec<DataWarpDeformer>,
     pub daftar_spline_deformer: Vec<DataSplineDeformer>,
     pub dopesheet: DataDopesheet,
+    pub daftar_blend_shape: Vec<ParameterBlendShape>,
+    pub layout_bento_blend_shape: LayoutBentoBlendShape,
     pub id_terpilih: Option<String>,
 }
 
@@ -84,6 +91,8 @@ impl ProyekAnimus {
             daftar_warp_deformer: Vec::new(),
             daftar_spline_deformer: Vec::new(),
             dopesheet: DataDopesheet::default(),
+            daftar_blend_shape: Vec::new(),
+            layout_bento_blend_shape: LayoutBentoBlendShape::default(),
             id_terpilih: None,
         }
     }
@@ -197,6 +206,14 @@ impl ProyekAnimus {
                 keyframe.frame.hash(&mut hasher);
                 hash_f32(&mut hasher, keyframe.nilai);
             }
+        }
+
+        for param in &self.daftar_blend_shape {
+            param.id_unik.hash(&mut hasher);
+            param.nama.hash(&mut hasher);
+            hash_f32(&mut hasher, param.nilai_x);
+            hash_f32(&mut hasher, param.nilai_y);
+            param.daftar_key_pose.len().hash(&mut hasher);
         }
 
         hasher.finish()
@@ -757,6 +774,65 @@ impl ProyekAnimus {
         }
     }
 
+    /// Mengevaluasi Driver dan menerapkan seluruh `ParameterBlendShape` secara additive dari Original State.
+    pub fn terapkan_blend_shape(&mut self) {
+        evaluasi_driver_parameter(&mut self.daftar_blend_shape);
+        terapkan_semua_blend_shape(
+            &self.daftar_blend_shape,
+            &mut self.folder_character,
+            &mut self.peta_mesh,
+            &mut self.daftar_bone,
+            &mut self.daftar_warp_deformer,
+        );
+    }
+
+    /// Menambah parameter Blend Shape 1D baru dengan ID unik.
+    pub fn tambah_parameter_blend_shape_1d(
+        &mut self,
+        nama: &str,
+        min: f32,
+        max: f32,
+        default: f32,
+    ) -> String {
+        let himpunan: HashSet<String> = self
+            .daftar_blend_shape
+            .iter()
+            .map(|p| p.id_unik.clone())
+            .collect();
+        let mut id = nama.to_string();
+        let mut n = 2usize;
+        while !validasi_nama_unik(&id, &himpunan) {
+            id = format!("{} {}", nama, n);
+            n += 1;
+        }
+        let param = ParameterBlendShape::baru_1d(id.clone(), nama.to_string(), min, max, default);
+        self.daftar_blend_shape.push(param);
+        id
+    }
+
+    /// Menambah parameter Blend Shape 2D Grid baru (mis. `3x3`).
+    pub fn tambah_parameter_blend_shape_2d(
+        &mut self,
+        nama: &str,
+        kolom: usize,
+        baris: usize,
+    ) -> String {
+        let himpunan: HashSet<String> = self
+            .daftar_blend_shape
+            .iter()
+            .map(|p| p.id_unik.clone())
+            .collect();
+        let mut id = nama.to_string();
+        let mut n = 2usize;
+        while !validasi_nama_unik(&id, &himpunan) {
+            id = format!("{} {}", nama, n);
+            n += 1;
+        }
+        let param = ParameterBlendShape::baru_2d(id.clone(), nama.to_string(), kolom, baris);
+        self.daftar_blend_shape.push(param);
+        id
+    }
+
     /// Menyimpan file Rig (Rigging Mode — Live2D-style decoupled save).
     pub fn simpan_rig_ke_file(&self, jalur: &Path) -> Result<(), String> {
         let data = DataSimpananRig {
@@ -772,6 +848,8 @@ impl ProyekAnimus {
             daftar_warp_deformer: self.daftar_warp_deformer.clone(),
             daftar_spline_deformer: self.daftar_spline_deformer.clone(),
             dopesheet: self.dopesheet.clone(),
+            daftar_blend_shape: self.daftar_blend_shape.clone(),
+            layout_bento_blend_shape: self.layout_bento_blend_shape.clone(),
         };
         let json = serde_json::to_string_pretty(&data).map_err(|e| e.to_string())?;
         std::fs::write(jalur, json).map_err(|e| e.to_string())
@@ -792,6 +870,8 @@ impl ProyekAnimus {
         self.daftar_warp_deformer = data.daftar_warp_deformer;
         self.daftar_spline_deformer = data.daftar_spline_deformer;
         self.dopesheet = data.dopesheet;
+        self.daftar_blend_shape = data.daftar_blend_shape;
+        self.layout_bento_blend_shape = data.layout_bento_blend_shape;
         Ok(())
     }
 

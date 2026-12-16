@@ -1,4 +1,5 @@
 pub mod animasi;
+pub mod blend_shape;
 pub mod deformer;
 pub mod gizmo;
 pub mod hierarki;
@@ -12,6 +13,7 @@ pub mod spasial;
 pub mod tulang;
 
 pub use animasi::*;
+pub use blend_shape::*;
 pub use deformer::*;
 pub use gizmo::*;
 pub use hierarki::*;

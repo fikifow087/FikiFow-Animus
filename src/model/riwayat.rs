@@ -15,8 +15,8 @@
 //!    snapshot antar dua stack.
 
 use crate::model::{
-    DataBone, DataDopesheet, DataMesh, DataSplineDeformer, DataWarpDeformer, NodeHierarki,
-    ProyekAnimus,
+    DataBone, DataDopesheet, DataMesh, DataSplineDeformer, DataWarpDeformer,
+    LayoutBentoBlendShape, NodeHierarki, ParameterBlendShape, ProyekAnimus,
 };
 use std::collections::{HashMap, VecDeque};
 
@@ -40,6 +40,8 @@ pub struct SnapshotProyek {
     pub daftar_warp_deformer: Vec<DataWarpDeformer>,
     pub daftar_spline_deformer: Vec<DataSplineDeformer>,
     pub dopesheet: DataDopesheet,
+    pub daftar_blend_shape: Vec<ParameterBlendShape>,
+    pub layout_bento_blend_shape: LayoutBentoBlendShape,
     pub id_terpilih: Option<String>,
 }
 
@@ -58,6 +60,8 @@ impl SnapshotProyek {
             daftar_warp_deformer: proyek.daftar_warp_deformer.clone(),
             daftar_spline_deformer: proyek.daftar_spline_deformer.clone(),
             dopesheet: proyek.dopesheet.clone(),
+            daftar_blend_shape: proyek.daftar_blend_shape.clone(),
+            layout_bento_blend_shape: proyek.layout_bento_blend_shape.clone(),
             id_terpilih: proyek.id_terpilih.clone(),
         }
     }
@@ -78,6 +82,8 @@ impl SnapshotProyek {
         proyek.daftar_warp_deformer = self.daftar_warp_deformer.clone();
         proyek.daftar_spline_deformer = self.daftar_spline_deformer.clone();
         proyek.dopesheet = self.dopesheet.clone();
+        proyek.daftar_blend_shape = self.daftar_blend_shape.clone();
+        proyek.layout_bento_blend_shape = self.layout_bento_blend_shape.clone();
         proyek.id_terpilih = self.id_terpilih.clone();
     }
 }

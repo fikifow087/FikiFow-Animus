@@ -15,10 +15,24 @@ pub fn gambar_panel_dopesheet(ui: &mut Ui, proyek: &mut ProyekAnimus, dt: f32) {
             }
         }
 
-        // Terapkan evaluasi track ke Bone & Node
+        // Terapkan evaluasi track ke Bone & Blend Shape Parameters
+        let mut ada_blend_shape = false;
         for track in &proyek.dopesheet.daftar_track {
             if let Some(nilai) = track.evaluasi(proyek.dopesheet.frame_saat_ini) {
-                if let Some(bone) = proyek
+                if track.nama_properti == "blend_x" || track.nama_properti == "blend_y" {
+                    if let Some(param) = proyek
+                        .daftar_blend_shape
+                        .iter_mut()
+                        .find(|p| p.id_unik == track.id_target)
+                    {
+                        if track.nama_properti == "blend_x" {
+                            param.nilai_x = nilai.clamp(param.rentang_x[0], param.rentang_x[1]);
+                        } else {
+                            param.nilai_y = nilai.clamp(param.rentang_y[0], param.rentang_y[1]);
+                        }
+                        ada_blend_shape = true;
+                    }
+                } else if let Some(bone) = proyek
                     .daftar_bone
                     .iter_mut()
                     .find(|b| b.id_unik == track.id_target)
@@ -28,6 +42,9 @@ pub fn gambar_panel_dopesheet(ui: &mut Ui, proyek: &mut ProyekAnimus, dt: f32) {
                     }
                 }
             }
+        }
+        if ada_blend_shape {
+            proyek.terapkan_blend_shape();
         }
     }
 

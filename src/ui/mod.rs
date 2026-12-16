@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 pub mod app;
+pub mod blend_shape_window;
 pub mod dopesheet_panel;
 pub mod gl_renderer;
 pub mod hierarki_panel;
@@ -154,6 +155,18 @@ pub struct StateAntarmuka {
     /// `true` bila editor rename dibuka lewat context menu Hierarchy
     /// (bar rename di atas panel ikut tampil).
     pub bone_rename_aktif_hierarki: bool,
+    /// Jendela Blend Shape Parameters aktif (bisa separate OS window atau docked).
+    pub tampilkan_jendela_blend_shape: bool,
+    /// `true` = jendela terpisah OS (multi-monitor), `false` = floating window di dalam app.
+    pub blend_shape_popout_os_window: bool,
+    /// ID parameter Blend Shape yang sedang aktif dipilih.
+    pub blend_shape_terpilih: Option<String>,
+    /// Titik key `(id_param, ix, iy)` yang sedang aktif untuk preview/perekaman pose.
+    pub blend_shape_key_aktif: Option<(String, usize, usize)>,
+    /// Input nama saat membuat parameter Blend Shape baru.
+    pub nama_param_blend_baru: String,
+    /// Splitter Bento Grid yang sedang di-drag (`(vertikal, koordinat_awal_norm)`).
+    pub bento_drag_splitter: Option<(bool, f32)>,
 }
 
 /// Snapshot kondisi vertex saat drag Vertex God dimulai.
@@ -218,6 +231,12 @@ impl Default for StateAntarmuka {
             bone_rename_target: None,
             bone_rename_input: String::new(),
             bone_rename_aktif_hierarki: false,
+            tampilkan_jendela_blend_shape: false,
+            blend_shape_popout_os_window: true,
+            blend_shape_terpilih: None,
+            blend_shape_key_aktif: None,
+            nama_param_blend_baru: String::new(),
+            bento_drag_splitter: None,
         }
     }
 }

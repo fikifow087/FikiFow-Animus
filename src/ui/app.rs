@@ -4,6 +4,7 @@ use crate::preferensi::{
     baca_tombol, inisialisasi_folder_preferensi, simpan_pengaturan, JenisTema, KonfigurasiTema,
     PengaturanAplikasi, PenyaringTampilan,
 };
+use crate::ui::blend_shape_window::gambar_jendela_blend_shape;
 use crate::ui::dopesheet_panel::gambar_panel_dopesheet;
 use crate::ui::gl_renderer::RendererKanvasGl;
 use crate::ui::hierarki_panel::gambar_panel_hierarki;
@@ -278,6 +279,12 @@ impl AplikasiAnimus {
         if ctx.input_mut(|i| self.pengaturan.keybinds.redo.konsumsi(i)) {
             self.jalankan_redo(ctx, proyek);
             return;
+        }
+
+        // Shortcut F2: toggle jendela Blend Shape Parameters
+        if ctx.input(|i| i.key_pressed(egui::Key::F2)) {
+            self.state_ui.tampilkan_jendela_blend_shape =
+                !self.state_ui.tampilkan_jendela_blend_shape;
         }
 
         // Snap (Tab): toggle snapping Universal Transform Gizmo.
@@ -659,6 +666,11 @@ impl eframe::App for AplikasiAnimus {
                             ui.close_menu();
                         }
                         ui.separator();
+                        if ui.button("Blend Shape Parameters (F2)").clicked() {
+                            self.state_ui.tampilkan_jendela_blend_shape =
+                                !self.state_ui.tampilkan_jendela_blend_shape;
+                            ui.close_menu();
+                        }
                         if ui.button("Console & Debugger (F1)").clicked() {
                             self.state_ui.tampilkan_konsol_f1 = !self.state_ui.tampilkan_konsol_f1;
                             ui.close_menu();
@@ -722,6 +734,14 @@ impl eframe::App for AplikasiAnimus {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.small_button("Console (F1)").clicked() {
                             self.state_ui.tampilkan_konsol_f1 = !self.state_ui.tampilkan_konsol_f1;
+                        }
+                        let btn_params = ui.selectable_label(
+                            self.state_ui.tampilkan_jendela_blend_shape,
+                            "Parameters (F2)",
+                        );
+                        if btn_params.clicked() {
+                            self.state_ui.tampilkan_jendela_blend_shape =
+                                !self.state_ui.tampilkan_jendela_blend_shape;
                         }
                         // Status badge: apakah proyek punya perubahan yang belum disimpan.
                         let (teks_status, warna_status) = if self.state_ui.belum_disimpan {
@@ -796,6 +816,9 @@ impl eframe::App for AplikasiAnimus {
 
         // Jendela mengambang (Clipping Mask, Bind To Layer, PSD Import, Console F1)
         gambar_jendela_khusus(ctx, &mut proyek, &mut self.state_ui);
+
+        // Jendela Blend Shape Parameters (Separate OS Window / Floating)
+        gambar_jendela_blend_shape(ctx, &mut proyek, &mut self.state_ui);
 
         // Jendela Preferences (Graphics API / Version)
         gambar_jendela_preferensi(
