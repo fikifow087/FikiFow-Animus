@@ -1295,13 +1295,14 @@ pub fn gambar_viewport(
                     let radius_lokal = state_ui.radius_kuas_weight
                         / if skala_xy > 1e-3 { skala_xy } else { 1.0 };
                     if let Some(mesh) = proyek.peta_mesh.get_mut(&id_terpilih) {
+                        let mode_tambah_efektif = state_ui.tambah_bobot_weight && !alt_aktif;
                         hitung_bobot_vertex(
                             mesh,
                             &id_bone,
                             pusat_lokal,
                             radius_lokal,
                             state_ui.kekuatan_kuas_weight,
-                            state_ui.tambah_bobot_weight,
+                            mode_tambah_efektif,
                         );
                     }
                 }
@@ -1339,10 +1340,16 @@ pub fn gambar_viewport(
     // Lingkaran kuas Weight Paint
     if state_ui.alat_aktif == AlatViewport::WeightPaint {
         if let Some(hover_pos) = respon_vp.hover_pos() {
+            let mode_tambah_efektif = state_ui.tambah_bobot_weight && !alt_aktif;
+            let warna_kuas = if mode_tambah_efektif {
+                Color32::from_rgb(255, 110, 80)
+            } else {
+                Color32::from_rgb(90, 170, 255)
+            };
             painter_kerja.circle_stroke(
                 hover_pos,
                 state_ui.radius_kuas_weight * state_vp.zoom,
-                Stroke::new(1.5, Color32::from_rgb(255, 110, 80)),
+                Stroke::new(1.5, warna_kuas),
             );
         }
     }
