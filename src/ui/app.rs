@@ -735,10 +735,13 @@ impl eframe::App for AplikasiAnimus {
                         if ui.small_button("Console (F1)").clicked() {
                             self.state_ui.tampilkan_konsol_f1 = !self.state_ui.tampilkan_konsol_f1;
                         }
-                        let btn_params = ui.selectable_label(
-                            self.state_ui.tampilkan_jendela_blend_shape,
-                            "Parameters (F2)",
-                        );
+                        let params_aktif = self.state_ui.tampilkan_jendela_blend_shape;
+                        let teks_params = if params_aktif {
+                            RichText::new("Parameters (F2)").color(Color32::WHITE)
+                        } else {
+                            RichText::new("Parameters (F2)")
+                        };
+                        let btn_params = ui.selectable_label(params_aktif, teks_params);
                         if btn_params.clicked() {
                             self.state_ui.tampilkan_jendela_blend_shape =
                                 !self.state_ui.tampilkan_jendela_blend_shape;

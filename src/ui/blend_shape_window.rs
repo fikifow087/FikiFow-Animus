@@ -105,10 +105,13 @@ fn isi_jendela_blend_shape(
         ui.separator();
 
         let mode_edit = proyek.layout_bento_blend_shape.mode_edit_grid;
-        if ui
-            .selectable_label(mode_edit, if mode_edit { "Done Grid" } else { "Edit Grid" })
-            .clicked()
-        {
+        let lbl_edit = if mode_edit { "Done Grid" } else { "Edit Grid" };
+        let teks_edit = if mode_edit {
+            RichText::new(lbl_edit).color(Color32::WHITE)
+        } else {
+            RichText::new(lbl_edit)
+        };
+        if ui.selectable_label(mode_edit, teks_edit).clicked() {
             proyek.layout_bento_blend_shape.mode_edit_grid = !mode_edit;
             state_ui.bento_drag_splitter = None;
         }
@@ -487,10 +490,12 @@ fn gambar_isi_1d_sliders(
         let terpilih = state_ui.blend_shape_terpilih.as_deref() == Some(p_id.as_str());
 
         ui.horizontal(|ui| {
-            if ui
-                .selectable_label(terpilih, RichText::new(&p_nama).strong())
-                .clicked()
-            {
+            let teks_param = if terpilih {
+                RichText::new(&p_nama).strong().color(Color32::WHITE)
+            } else {
+                RichText::new(&p_nama).strong()
+            };
+            if ui.selectable_label(terpilih, teks_param).clicked() {
                 state_ui.blend_shape_terpilih = Some(p_id.clone());
             }
             ui.label(
@@ -638,10 +643,12 @@ fn gambar_isi_2d_pad(
 
     ui.horizontal(|ui| {
         let terpilih = state_ui.blend_shape_terpilih.as_deref() == Some(p_id.as_str());
-        if ui
-            .selectable_label(terpilih, RichText::new(&p_nama).strong())
-            .clicked()
-        {
+        let teks_param = if terpilih {
+            RichText::new(&p_nama).strong().color(Color32::WHITE)
+        } else {
+            RichText::new(&p_nama).strong()
+        };
+        if ui.selectable_label(terpilih, teks_param).clicked() {
             state_ui.blend_shape_terpilih = Some(p_id.clone());
         }
         ui.label(
@@ -889,9 +896,16 @@ fn gambar_isi_inspector_binding(
                         .push(id_sel);
                 }
             } else if ui.button(format!("Unbind '{}'", id_sel)).clicked() {
-                proyek.daftar_blend_shape[idx]
-                    .target_terikat
-                    .retain(|x| x != &id_sel);
+                let param = &mut proyek.daftar_blend_shape[idx];
+                param.target_terikat.retain(|x| x != &id_sel);
+                for pose in &mut param.daftar_key_pose {
+                    pose.delta.delta_layer.remove(&id_sel);
+                    pose.delta.delta_vertex_mesh.remove(&id_sel);
+                    pose.delta.delta_bone.remove(&id_sel);
+                    pose.delta.delta_warp.remove(&id_sel);
+                }
+                proyek.terapkan_blend_shape();
+                state_ui.tambah_log("BLEND", format!("Unbound '{}' from '{}'", id_sel, id_param));
             }
         } else {
             ui.label(
