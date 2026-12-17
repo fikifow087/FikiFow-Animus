@@ -69,16 +69,42 @@ fn isi_jendela_blend_shape(
                 .hint_text("Parameter name..."),
         );
 
-        if ui.button("+ 1D Slider").clicked() {
+        if ui.button("+ 1D (2pt: 0..1)").clicked() {
             let nama = if state_ui.nama_param_blend_baru.trim().is_empty() {
                 format!("Param {}", proyek.daftar_blend_shape.len() + 1)
             } else {
                 state_ui.nama_param_blend_baru.trim().to_string()
             };
             let id = proyek.tambah_parameter_blend_shape_1d(&nama, 0.0, 1.0, 0.0);
+            if let Some(p) = proyek
+                .daftar_blend_shape
+                .iter_mut()
+                .find(|p| p.id_unik == id)
+            {
+                p.titik_key_1d = vec![0.0, 1.0];
+            }
             state_ui.blend_shape_terpilih = Some(id.clone());
             state_ui.nama_param_blend_baru.clear();
-            state_ui.tambah_log("BLEND", format!("Created 1D parameter '{}'", id));
+            state_ui.tambah_log("BLEND", format!("Created 1D (2pt) parameter '{}'", id));
+        }
+
+        if ui.button("+ 1D (3pt: -1..1)").clicked() {
+            let nama = if state_ui.nama_param_blend_baru.trim().is_empty() {
+                format!("Param {}", proyek.daftar_blend_shape.len() + 1)
+            } else {
+                state_ui.nama_param_blend_baru.trim().to_string()
+            };
+            let id = proyek.tambah_parameter_blend_shape_1d(&nama, -1.0, 1.0, 0.0);
+            if let Some(p) = proyek
+                .daftar_blend_shape
+                .iter_mut()
+                .find(|p| p.id_unik == id)
+            {
+                p.titik_key_1d = vec![-1.0, 0.0, 1.0];
+            }
+            state_ui.blend_shape_terpilih = Some(id.clone());
+            state_ui.nama_param_blend_baru.clear();
+            state_ui.tambah_log("BLEND", format!("Created 1D (3pt) parameter '{}'", id));
         }
 
         if ui.button("+ 2D Grid (3x3)").clicked() {
@@ -480,16 +506,19 @@ fn gambar_isi_1d_sliders(
     }
 
     let mut perlu_evaluasi = false;
+    let shift_aktif = ui.input(|i| i.modifiers.shift);
     for idx in daftar_1d {
         let p_id = proyek.daftar_blend_shape[idx].id_unik.clone();
         let p_nama = proyek.daftar_blend_shape[idx].nama.clone();
         let p_min = proyek.daftar_blend_shape[idx].rentang_x[0];
         let p_max = proyek.daftar_blend_shape[idx].rentang_x[1];
         let mut p_val = proyek.daftar_blend_shape[idx].nilai_x;
+        let mut p_neutral = proyek.daftar_blend_shape[idx].default_x;
         let stops = proyek.daftar_blend_shape[idx].titik_key_1d.clone();
+        let punya_bound = !proyek.daftar_blend_shape[idx].target_terikat.is_empty();
         let terpilih = state_ui.blend_shape_terpilih.as_deref() == Some(p_id.as_str());
 
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let teks_param = if terpilih {
                 RichText::new(&p_nama).strong().color(Color32::WHITE)
             } else {
@@ -514,9 +543,56 @@ fn gambar_isi_1d_sliders(
                 );
                 state_ui.tambah_log("KEY", format!("Keyframed '{}' = {:.2} @ f{}", p_id, p_val, frame));
             }
+
+            ui.separator();
+            ui.label(RichText::new("Neutral:").size(11.0));
+            if ui
+                .add(
+                    egui::DragValue::new(&mut p_neutral)
+                        .speed(0.02)
+                        .range(p_min..=p_max),
+                )
+                .changed()
+            {
+                proyek.daftar_blend_shape[idx].default_x = p_neutral.clamp(p_min, p_max);
+            }
+
+            let is_2pt = stops.len() == 2;
+            if ui.selectable_label(is_2pt, if is_2pt {
+                RichText::new("2pt").size(10.5).color(Color32::WHITE)
+            } else {
+                RichText::new("2pt").size(10.5)
+            }).clicked() && !is_2pt {
+                let p = &mut proyek.daftar_blend_shape[idx];
+                p.rentang_x = [0.0, 1.0];
+                p.titik_key_1d = vec![0.0, 1.0];
+                p.default_x = 0.0;
+                p.nilai_x = p.nilai_x.clamp(0.0, 1.0);
+                p_val = p.nilai_x;
+                perlu_evaluasi = true;
+            }
+            let is_3pt = stops.len() == 3;
+            if ui.selectable_label(is_3pt, if is_3pt {
+                RichText::new("3pt").size(10.5).color(Color32::WHITE)
+            } else {
+                RichText::new("3pt").size(10.5)
+            }).clicked() && !is_3pt {
+                let p = &mut proyek.daftar_blend_shape[idx];
+                p.rentang_x = [-1.0, 1.0];
+                p.titik_key_1d = vec![-1.0, 0.0, 1.0];
+                p.default_x = 0.0;
+                p.nilai_x = p.nilai_x.clamp(-1.0, 1.0);
+                p_val = p.nilai_x;
+                perlu_evaluasi = true;
+            }
         });
 
-        // Slider custom bergaya Live2D/Blender dengan titik-titik key hijau
+        let stops = proyek.daftar_blend_shape[idx].titik_key_1d.clone();
+        let p_min = proyek.daftar_blend_shape[idx].rentang_x[0];
+        let p_max = proyek.daftar_blend_shape[idx].rentang_x[1];
+        let p_neutral = proyek.daftar_blend_shape[idx].default_x;
+
+        // Slider custom bergaya Live2D/Blender dengan titik-titik key
         let avail_w = ui.available_width().max(120.0);
         let (track_rect, resp) = ui.allocate_exact_size(Vec2::new(avail_w, 20.0), Sense::click_and_drag());
         let pad_x = 8.0;
@@ -535,7 +611,10 @@ fn gambar_isi_1d_sliders(
             Stroke::new(3.0_f32, warna_trek),
         );
 
-        // Titik key stops
+        // Titik key stops:
+        // - Hijau jika sudah punya pose terekam
+        // - Kuning jika parameter punya Bound Target dan titik ini adalah titik Neutral
+        // - Abu-abu jika belum ada pose
         for (k_idx, &stop_val) in stops.iter().enumerate() {
             let t = ((stop_val - p_min) / span).clamp(0.0, 1.0);
             let kx = x0 + (x1 - x0) * t;
@@ -543,15 +622,11 @@ fn gambar_isi_1d_sliders(
                 .cari_pose(k_idx, 0)
                 .map(|pose| pose.delta.jumlah_binding() > 0)
                 .unwrap_or(false);
-            let key_aktif = state_ui
-                .blend_shape_key_aktif
-                .as_ref()
-                .map(|(id, ix, iy)| id == &p_id && *ix == k_idx && *iy == 0)
-                .unwrap_or(false);
-            let warna_titik = if key_aktif {
-                Color32::from_rgb(59, 130, 246)
-            } else if punya_pose {
+            let adalah_neutral = (stop_val - p_neutral).abs() < 1e-3;
+            let warna_titik = if punya_pose {
                 Color32::from_rgb(34, 197, 94)
+            } else if punya_bound && adalah_neutral {
+                Color32::from_rgb(234, 179, 8)
             } else {
                 Color32::from_rgb(100, 110, 125)
             };
@@ -586,7 +661,20 @@ fn gambar_isi_1d_sliders(
         if resp.dragged() {
             if let Some(pos) = resp.interact_pointer_pos() {
                 let t = ((pos.x - x0) / (x1 - x0).max(1.0)).clamp(0.0, 1.0);
-                p_val = p_min + span * t;
+                let mut val_baru = p_min + span * t;
+                if shift_aktif && !stops.is_empty() {
+                    let mut terdekat = stops[0];
+                    let mut jarak_min = (val_baru - terdekat).abs();
+                    for &s in &stops {
+                        let d = (val_baru - s).abs();
+                        if d < jarak_min {
+                            jarak_min = d;
+                            terdekat = s;
+                        }
+                    }
+                    val_baru = terdekat;
+                }
+                p_val = val_baru;
                 state_ui.blend_shape_terpilih = Some(p_id.clone());
                 perlu_evaluasi = true;
             }
