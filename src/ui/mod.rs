@@ -167,6 +167,8 @@ pub struct StateAntarmuka {
     pub nama_param_blend_baru: String,
     /// Splitter Bento Grid yang sedang di-drag (`(vertikal, koordinat_awal_norm)`).
     pub bento_drag_splitter: Option<(bool, f32)>,
+    /// Konfirmasi sebelum mengubah parameter 3pt -> 2pt jika ada pose terekam di `-1.0`.
+    pub konfirmasi_ubah_2pt_param: Option<String>,
 }
 
 /// Snapshot kondisi vertex saat drag Vertex God dimulai.
@@ -237,6 +239,7 @@ impl Default for StateAntarmuka {
             blend_shape_key_aktif: None,
             nama_param_blend_baru: String::new(),
             bento_drag_splitter: None,
+            konfirmasi_ubah_2pt_param: None,
         }
     }
 }

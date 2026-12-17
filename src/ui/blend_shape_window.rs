@@ -563,13 +563,17 @@ fn gambar_isi_1d_sliders(
             } else {
                 RichText::new("2pt").size(10.5)
             }).clicked() && !is_2pt {
-                let p = &mut proyek.daftar_blend_shape[idx];
-                p.rentang_x = [0.0, 1.0];
-                p.titik_key_1d = vec![0.0, 1.0];
-                p.default_x = 0.0;
-                p.nilai_x = p.nilai_x.clamp(0.0, 1.0);
-                p_val = p.nilai_x;
-                perlu_evaluasi = true;
+                let ada_pose_neg1 = proyek.daftar_blend_shape[idx]
+                    .cari_pose(0, 0)
+                    .map(|pose| pose.delta.jumlah_binding() > 0)
+                    .unwrap_or(false);
+                if ada_pose_neg1 {
+                    state_ui.konfirmasi_ubah_2pt_param = Some(p_id.clone());
+                } else {
+                    ubah_1d_ke_2pt(&mut proyek.daftar_blend_shape[idx]);
+                    p_val = proyek.daftar_blend_shape[idx].nilai_x;
+                    perlu_evaluasi = true;
+                }
             }
             let is_3pt = stops.len() == 3;
             if ui.selectable_label(is_3pt, if is_3pt {
@@ -577,15 +581,37 @@ fn gambar_isi_1d_sliders(
             } else {
                 RichText::new("3pt").size(10.5)
             }).clicked() && !is_3pt {
-                let p = &mut proyek.daftar_blend_shape[idx];
-                p.rentang_x = [-1.0, 1.0];
-                p.titik_key_1d = vec![-1.0, 0.0, 1.0];
-                p.default_x = 0.0;
-                p.nilai_x = p.nilai_x.clamp(-1.0, 1.0);
-                p_val = p.nilai_x;
+                ubah_1d_ke_3pt(&mut proyek.daftar_blend_shape[idx]);
+                p_val = proyek.daftar_blend_shape[idx].nilai_x;
                 perlu_evaluasi = true;
             }
         });
+
+        // Banner konfirmasi jika user mencoba ubah 3pt -> 2pt padahal ada pose di -1.0
+        if state_ui.konfirmasi_ubah_2pt_param.as_deref() == Some(p_id.as_str()) {
+            egui::Frame::none()
+                .fill(Color32::from_rgba_unmultiplied(234, 179, 8, 35))
+                .stroke(Stroke::new(1.0_f32, Color32::from_rgb(234, 179, 8)))
+                .rounding(Rounding::same(4.0))
+                .inner_margin(6.0)
+                .show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new("Warning: Pose recorded at -1.0 will be discarded when switching to 2pt (0..1).")
+                                .size(11.0),
+                        );
+                        if ui.small_button("Confirm").clicked() {
+                            ubah_1d_ke_2pt(&mut proyek.daftar_blend_shape[idx]);
+                            p_val = proyek.daftar_blend_shape[idx].nilai_x;
+                            state_ui.konfirmasi_ubah_2pt_param = None;
+                            perlu_evaluasi = true;
+                        }
+                        if ui.small_button("Cancel").clicked() {
+                            state_ui.konfirmasi_ubah_2pt_param = None;
+                        }
+                    });
+                });
+        }
 
         let stops = proyek.daftar_blend_shape[idx].titik_key_1d.clone();
         let p_min = proyek.daftar_blend_shape[idx].rentang_x[0];
@@ -686,6 +712,35 @@ fn gambar_isi_1d_sliders(
 
     if perlu_evaluasi {
         proyek.terapkan_blend_shape();
+    }
+}
+
+/// Mengubah parameter 1D dari 2pt (`[0.0, 1.0]`) ke 3pt (`[-1.0, 0.0, 1.0]`)
+/// dengan menggeser indeks pose `0 -> 1` dan `1 -> 2` sehingga pose di `0..1` tetap di `0..1`.
+fn ubah_1d_ke_3pt(p: &mut ParameterBlendShape) {
+    p.rentang_x = [-1.0, 1.0];
+    p.titik_key_1d = vec![-1.0, 0.0, 1.0];
+    p.default_x = 0.0;
+    p.nilai_x = p.nilai_x.clamp(-1.0, 1.0);
+    for pose in &mut p.daftar_key_pose {
+        if pose.indeks_y == 0 {
+            pose.indeks_x = pose.indeks_x.saturating_add(1);
+        }
+    }
+}
+
+/// Mengubah parameter 1D dari 3pt (`[-1.0, 0.0, 1.0]`) ke 2pt (`[0.0, 1.0]`),
+/// membuang pose di `-1.0` (indeks 0) dan menggeser indeks `1 -> 0`, `2 -> 1`.
+fn ubah_1d_ke_2pt(p: &mut ParameterBlendShape) {
+    p.rentang_x = [0.0, 1.0];
+    p.titik_key_1d = vec![0.0, 1.0];
+    p.default_x = 0.0;
+    p.nilai_x = p.nilai_x.clamp(0.0, 1.0);
+    p.daftar_key_pose.retain(|pose| !(pose.indeks_y == 0 && pose.indeks_x == 0));
+    for pose in &mut p.daftar_key_pose {
+        if pose.indeks_y == 0 && pose.indeks_x > 0 {
+            pose.indeks_x -= 1;
+        }
     }
 }
 
