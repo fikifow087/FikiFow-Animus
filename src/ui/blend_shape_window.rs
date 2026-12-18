@@ -60,72 +60,16 @@ fn isi_jendela_blend_shape(
         state_ui.blend_shape_terpilih = Some(proyek.daftar_blend_shape[0].id_unik.clone());
     }
 
-    // Header Bar: Tambah Parameter + Edit Grid Mode + Pop-out/Dock
+    // Header Bar bersih: Toggle Library + Edit Grid Mode + Pop-out/Dock
     ui.horizontal_wrapped(|ui| {
-        ui.label("New:");
-        ui.add(
-            egui::TextEdit::singleline(&mut state_ui.nama_param_blend_baru)
-                .desired_width(130.0)
-                .hint_text("Parameter name..."),
-        );
-
-        if ui.button("+ 1D (2pt: 0..1)").clicked() {
-            let nama = if state_ui.nama_param_blend_baru.trim().is_empty() {
-                format!("Param {}", proyek.daftar_blend_shape.len() + 1)
-            } else {
-                state_ui.nama_param_blend_baru.trim().to_string()
-            };
-            let id = proyek.tambah_parameter_blend_shape_1d(&nama, 0.0, 1.0, 0.0);
-            if let Some(p) = proyek
-                .daftar_blend_shape
-                .iter_mut()
-                .find(|p| p.id_unik == id)
-            {
-                p.titik_key_1d = vec![0.0, 1.0];
-            }
-            state_ui.blend_shape_terpilih = Some(id.clone());
-            state_ui.nama_param_blend_baru.clear();
-            state_ui.tambah_log("BLEND", format!("Created 1D (2pt) parameter '{}'", id));
-        }
-
-        if ui.button("+ 1D (3pt: -1..1)").clicked() {
-            let nama = if state_ui.nama_param_blend_baru.trim().is_empty() {
-                format!("Param {}", proyek.daftar_blend_shape.len() + 1)
-            } else {
-                state_ui.nama_param_blend_baru.trim().to_string()
-            };
-            let id = proyek.tambah_parameter_blend_shape_1d(&nama, -1.0, 1.0, 0.0);
-            if let Some(p) = proyek
-                .daftar_blend_shape
-                .iter_mut()
-                .find(|p| p.id_unik == id)
-            {
-                p.titik_key_1d = vec![-1.0, 0.0, 1.0];
-            }
-            state_ui.blend_shape_terpilih = Some(id.clone());
-            state_ui.nama_param_blend_baru.clear();
-            state_ui.tambah_log("BLEND", format!("Created 1D (3pt) parameter '{}'", id));
-        }
-
-        if ui.button("+ 2D Grid (3x3)").clicked() {
-            let nama = if state_ui.nama_param_blend_baru.trim().is_empty() {
-                format!("Grid {}", proyek.daftar_blend_shape.len() + 1)
-            } else {
-                state_ui.nama_param_blend_baru.trim().to_string()
-            };
-            let id = proyek.tambah_parameter_blend_shape_2d(&nama, 3, 3);
-            state_ui.blend_shape_terpilih = Some(id.clone());
-            state_ui.nama_param_blend_baru.clear();
-            // Kaitkan otomatis ke sel Pad2D pertama yang masih kosong
-            for sel in &mut proyek.layout_bento_blend_shape.daftar_sel {
-                if let IsiSelBento::PadParameter2D(ref mut opt) = sel.isi {
-                    if opt.is_none() {
-                        *opt = Some(id.clone());
-                        break;
-                    }
-                }
-            }
-            state_ui.tambah_log("BLEND", format!("Created 2D grid parameter '{}'", id));
+        let lib_aktif = state_ui.tampilkan_library_blend_shape;
+        let teks_lib = if lib_aktif {
+            RichText::new("Shape Parameter Library").color(Color32::WHITE)
+        } else {
+            RichText::new("Shape Parameter Library")
+        };
+        if ui.selectable_label(lib_aktif, teks_lib).clicked() {
+            state_ui.tampilkan_library_blend_shape = !lib_aktif;
         }
 
         ui.separator();
@@ -174,12 +118,116 @@ fn isi_jendela_blend_shape(
 
     ui.separator();
 
-    // Area Continuous Proportional Bento Grid
+    // Area utama: Panel Shape Parameter Library (kiri) + Bento Grid (kanan)
     let avail = ui.available_size();
-    let grid_size = Vec2::new(avail.x.max(200.0), avail.y.max(200.0));
-    let (rect_grid, _) = ui.allocate_exact_size(grid_size, Sense::hover());
+    ui.allocate_ui_with_layout(
+        Vec2::new(avail.x.max(200.0), avail.y.max(200.0)),
+        egui::Layout::left_to_right(egui::Align::Min),
+        |ui| {
+            if state_ui.tampilkan_library_blend_shape {
+                let lib_w = 195.0_f32.min(avail.x * 0.35);
+                ui.allocate_ui_with_layout(
+                    Vec2::new(lib_w, avail.y.max(200.0)),
+                    egui::Layout::top_down(egui::Align::LEFT),
+                    |ui| {
+                        gambar_shape_parameter_library(ui, proyek, state_ui);
+                    },
+                );
+                ui.separator();
+            }
 
-    gambar_bento_grid(ui, rect_grid, proyek, state_ui);
+            let sisa = ui.available_size();
+            let grid_size = Vec2::new(sisa.x.max(180.0), sisa.y.max(200.0));
+            let (rect_grid, _) = ui.allocate_exact_size(grid_size, Sense::hover());
+            gambar_bento_grid(ui, rect_grid, proyek, state_ui);
+        },
+    );
+}
+
+fn gambar_shape_parameter_library(
+    ui: &mut egui::Ui,
+    proyek: &mut ProyekAnimus,
+    state_ui: &mut StateAntarmuka,
+) {
+    ui.label(RichText::new("Shape Parameter Library").strong());
+    ui.add_space(4.0);
+    ui.add(
+        egui::TextEdit::singleline(&mut state_ui.nama_param_blend_baru)
+            .desired_width(ui.available_width() - 4.0)
+            .hint_text("Parameter name..."),
+    );
+    ui.add_space(6.0);
+
+    ui.label(RichText::new("1D Sliders").size(11.0).strong());
+    if ui
+        .add_sized([ui.available_width() - 4.0, 24.0], egui::Button::new("+ 1D (2pt: 0..1)"))
+        .clicked()
+    {
+        let nama = if state_ui.nama_param_blend_baru.trim().is_empty() {
+            format!("Param {}", proyek.daftar_blend_shape.len() + 1)
+        } else {
+            state_ui.nama_param_blend_baru.trim().to_string()
+        };
+        let id = proyek.tambah_parameter_blend_shape_1d(&nama, 0.0, 1.0, 0.0);
+        if let Some(p) = proyek
+            .daftar_blend_shape
+            .iter_mut()
+            .find(|p| p.id_unik == id)
+        {
+            p.titik_key_1d = vec![0.0, 1.0];
+        }
+        state_ui.blend_shape_terpilih = Some(id.clone());
+        state_ui.nama_param_blend_baru.clear();
+        state_ui.tambah_log("BLEND", format!("Created 1D (2pt) parameter '{}'", id));
+    }
+
+    if ui
+        .add_sized([ui.available_width() - 4.0, 24.0], egui::Button::new("+ 1D (3pt: -1..1)"))
+        .clicked()
+    {
+        let nama = if state_ui.nama_param_blend_baru.trim().is_empty() {
+            format!("Param {}", proyek.daftar_blend_shape.len() + 1)
+        } else {
+            state_ui.nama_param_blend_baru.trim().to_string()
+        };
+        let id = proyek.tambah_parameter_blend_shape_1d(&nama, -1.0, 1.0, 0.0);
+        if let Some(p) = proyek
+            .daftar_blend_shape
+            .iter_mut()
+            .find(|p| p.id_unik == id)
+        {
+            p.titik_key_1d = vec![-1.0, 0.0, 1.0];
+        }
+        state_ui.blend_shape_terpilih = Some(id.clone());
+        state_ui.nama_param_blend_baru.clear();
+        state_ui.tambah_log("BLEND", format!("Created 1D (3pt) parameter '{}'", id));
+    }
+
+    ui.add_space(8.0);
+    ui.label(RichText::new("2D Presets").size(11.0).strong());
+    if ui
+        .add_sized([ui.available_width() - 4.0, 24.0], egui::Button::new("+ Mouth AIUEO"))
+        .on_hover_text("Create 3x3 2D Pad preset (I - NEUTRAL - U / E - A - O)")
+        .clicked()
+    {
+        let nama = if state_ui.nama_param_blend_baru.trim().is_empty() {
+            "Mouth AIUEO".to_string()
+        } else {
+            state_ui.nama_param_blend_baru.trim().to_string()
+        };
+        let id = proyek.tambah_parameter_blend_shape_2d(&nama, 3, 3);
+        state_ui.blend_shape_terpilih = Some(id.clone());
+        state_ui.nama_param_blend_baru.clear();
+        for sel in &mut proyek.layout_bento_blend_shape.daftar_sel {
+            if let IsiSelBento::PadParameter2D(ref mut opt) = sel.isi {
+                if opt.is_none() {
+                    *opt = Some(id.clone());
+                    break;
+                }
+            }
+        }
+        state_ui.tambah_log("BLEND", format!("Created Mouth AIUEO parameter '{}'", id));
+    }
 }
 
 fn gambar_bento_grid(
@@ -251,6 +299,7 @@ fn gambar_bento_grid(
         let mut child_ui = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(inner_rect)
+                .layout(egui::Layout::top_down(egui::Align::LEFT))
                 .id_salt(format!("bento_cell_{}", sel.id)),
         );
 

@@ -169,6 +169,8 @@ pub struct StateAntarmuka {
     pub bento_drag_splitter: Option<(bool, f32)>,
     /// Konfirmasi sebelum mengubah parameter 3pt -> 2pt jika ada pose terekam di `-1.0`.
     pub konfirmasi_ubah_2pt_param: Option<String>,
+    /// Tampilkan panel Shape Parameter Library di jendela Blend Shape Parameters.
+    pub tampilkan_library_blend_shape: bool,
 }
 
 /// Snapshot kondisi vertex saat drag Vertex God dimulai.
@@ -240,6 +242,7 @@ impl Default for StateAntarmuka {
             nama_param_blend_baru: String::new(),
             bento_drag_splitter: None,
             konfirmasi_ubah_2pt_param: None,
+            tampilkan_library_blend_shape: true,
         }
     }
 }
