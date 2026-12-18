@@ -1021,6 +1021,49 @@ fn gambar_isi_inspector_binding(
             proyek.daftar_blend_shape[idx].nilai_y = def_y;
             proyek.terapkan_blend_shape();
         }
+
+        if ui
+            .button("Reset to Original")
+            .on_hover_text("Revert bound targets (or all modified objects) to Original State so you can capture a clean pose")
+            .clicked()
+        {
+            let targets = proyek.daftar_blend_shape[idx].target_terikat.clone();
+            if targets.is_empty() {
+                let semua_id: Vec<String> = proyek.kumpulkan_semua_id().into_iter().collect();
+                for id in semua_id {
+                    proyek.kembalikan_ke_state_awal(&id);
+                }
+            } else {
+                for id in targets {
+                    proyek.kembalikan_ke_state_awal(&id);
+                }
+            }
+            state_ui.tambah_log("BLEND", "Reset targets to Original State".to_string());
+        }
+
+        if ui
+            .button(RichText::new("Delete Parameter").color(Color32::from_rgb(220, 38, 38)))
+            .on_hover_text("Delete this Blend Shape parameter")
+            .clicked()
+        {
+            proyek.daftar_blend_shape.remove(idx);
+            for sel in &mut proyek.layout_bento_blend_shape.daftar_sel {
+                if let IsiSelBento::PadParameter2D(ref mut opt) = sel.isi {
+                    if opt.as_deref() == Some(id_param.as_str()) {
+                        *opt = None;
+                    }
+                }
+            }
+            state_ui.blend_shape_terpilih = proyek
+                .daftar_blend_shape
+                .first()
+                .map(|p| p.id_unik.clone());
+            state_ui.blend_shape_key_aktif = None;
+            state_ui.konfirmasi_ubah_2pt_param = None;
+            proyek.terapkan_blend_shape();
+            state_ui.tambah_log("BLEND", format!("Deleted parameter '{}'", id_param));
+            return;
+        }
     });
 
     ui.separator();
