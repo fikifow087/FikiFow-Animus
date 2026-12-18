@@ -1,6 +1,7 @@
 use crate::model::{
-    rekam_pose_saat_ini_ke_parameter, DriverParameter, IsiSelBento, KurvaDriver,
-    LayoutBentoBlendShape, ParameterBlendShape, ProyekAnimus, SumbuDriver,
+    daftar_indeks_1d_untuk_sel, nama_parameter_sudah_dipakai, rekam_pose_saat_ini_ke_parameter,
+    DriverParameter, IsiSelBento, KurvaDriver, LayoutBentoBlendShape, ParameterBlendShape,
+    ProyekAnimus, SumbuDriver,
     TipeInterpolasi, TipeParameterBlendShape,
 };
 use crate::ui::StateAntarmuka;
@@ -144,6 +145,79 @@ fn isi_jendela_blend_shape(
     );
 }
 
+/// Tampilkan peringatan penambahan parameter (banner Library + log WARN).
+fn peringatan_blend(state_ui: &mut StateAntarmuka, pesan: String) {
+    state_ui.tambah_log("WARN", pesan.clone());
+    state_ui.peringatan_blend_shape = Some(pesan);
+}
+
+/// Nama jenis isi sel untuk pesan peringatan.
+fn nama_jenis_sel(isi: &IsiSelBento) -> &'static str {
+    match isi {
+        IsiSelBento::DaftarParameter1D(_) => "1D Sliders",
+        IsiSelBento::PadParameter2D(_) => "2D Pad",
+        IsiSelBento::InspectorBinding => "Bindings",
+    }
+}
+
+/// Tentukan sel tujuan penambahan parameter baru berdasarkan sel yang sedang
+/// dipilih user. Mengembalikan ID sel tujuan, atau pesan peringatan bila sel
+/// yang dipilih salah tipe / sudah terisi / tidak ada sel kosong yang cocok —
+/// pemanggil TIDAK boleh membuat parameter apa pun pada kasus Err.
+fn target_sel_untuk_param_baru(proyek: &ProyekAnimus, diminta_2d: bool) -> Result<String, String> {
+    let layout = &proyek.layout_bento_blend_shape;
+    if let Some(sel) = layout.sel_terpilih_obj() {
+        return match (&sel.isi, diminta_2d) {
+            (IsiSelBento::DaftarParameter1D(_), false) => Ok(sel.id.clone()),
+            (IsiSelBento::PadParameter2D(None), true) => Ok(sel.id.clone()),
+            (IsiSelBento::PadParameter2D(Some(id_lama)), true) => Err(format!(
+                "Cell {} already contains '{}'. Clear or pick another 2D Pad cell — nothing was added.",
+                sel.label, id_lama
+            )),
+            _ => Err(format!(
+                "Selected cell {} is a {} cell, but this parameter is {}. Select a {} cell first — nothing was added.",
+                sel.label,
+                nama_jenis_sel(&sel.isi),
+                if diminta_2d { "2D" } else { "1D" },
+                if diminta_2d { "2D Pad" } else { "1D Sliders" },
+            )),
+        };
+    }
+    // Tidak ada sel terpilih: pakai sel kosong pertama yang cocok.
+    if diminta_2d {
+        layout.id_sel_pad_kosong_pertama().ok_or_else(|| {
+            "No empty 2D Pad cell available. Split the grid or change a cell type to 2D Pad in Edit Grid mode — nothing was added.".to_string()
+        })
+    } else {
+        layout.id_sel_1d_pertama().ok_or_else(|| {
+            "No 1D Sliders cell in the grid. Change a cell type to 1D Sliders in Edit Grid mode — nothing was added.".to_string()
+        })
+    }
+}
+
+/// Daftarkan parameter baru ke sel tujuannya (1D: masuk daftar ID sel;
+/// 2D: mengisi slot pad sel).
+fn daftarkan_param_ke_sel(proyek: &mut ProyekAnimus, id_sel: &str, id_param: &str) {
+    if let Some(sel) = proyek
+        .layout_bento_blend_shape
+        .daftar_sel
+        .iter_mut()
+        .find(|s| s.id == id_sel)
+    {
+        match &mut sel.isi {
+            IsiSelBento::DaftarParameter1D(ids) => {
+                if !ids.iter().any(|x| x == id_param) {
+                    ids.push(id_param.to_string());
+                }
+            }
+            IsiSelBento::PadParameter2D(opt) => {
+                *opt = Some(id_param.to_string());
+            }
+            IsiSelBento::InspectorBinding => {}
+        }
+    }
+}
+
 fn gambar_shape_parameter_library(
     ui: &mut egui::Ui,
     proyek: &mut ProyekAnimus,
@@ -158,6 +232,24 @@ fn gambar_shape_parameter_library(
     );
     ui.add_space(6.0);
 
+    // Banner peringatan dari percobaan tambah parameter yang ditolak.
+    if let Some(pesan) = state_ui.peringatan_blend_shape.clone() {
+        egui::Frame::none()
+            .fill(Color32::from_rgba_unmultiplied(234, 179, 8, 35))
+            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(234, 179, 8)))
+            .rounding(Rounding::same(4.0))
+            .inner_margin(6.0)
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(pesan).size(11.0));
+                    if ui.small_button("Dismiss").clicked() {
+                        state_ui.peringatan_blend_shape = None;
+                    }
+                });
+            });
+        ui.add_space(6.0);
+    }
+
     ui.label(RichText::new("1D Sliders").size(11.0).strong());
     if ui
         .add_sized([ui.available_width() - 4.0, 24.0], egui::Button::new("+ 1D (2pt: 0..1)"))
@@ -168,17 +260,31 @@ fn gambar_shape_parameter_library(
         } else {
             state_ui.nama_param_blend_baru.trim().to_string()
         };
-        let id = proyek.tambah_parameter_blend_shape_1d(&nama, 0.0, 1.0, 0.0);
-        if let Some(p) = proyek
-            .daftar_blend_shape
-            .iter_mut()
-            .find(|p| p.id_unik == id)
-        {
-            p.titik_key_1d = vec![0.0, 1.0];
+        match target_sel_untuk_param_baru(proyek, false) {
+            Err(pesan) => peringatan_blend(state_ui, pesan),
+            Ok(id_sel) if nama_parameter_sudah_dipakai(
+                &proyek.daftar_blend_shape,
+                &nama,
+                TipeParameterBlendShape::SatuDimensi,
+            ) => {
+                peringatan_blend(state_ui, format!("Parameter '{nama}' already exists as a 1D parameter. Choose another name — nothing was added."));
+            }
+            Ok(id_sel) => {
+                let id = proyek.tambah_parameter_blend_shape_1d(&nama, 0.0, 1.0, 0.0);
+                if let Some(p) = proyek
+                    .daftar_blend_shape
+                    .iter_mut()
+                    .find(|p| p.id_unik == id)
+                {
+                    p.titik_key_1d = vec![0.0, 1.0];
+                }
+                daftarkan_param_ke_sel(proyek, &id_sel, &id);
+                state_ui.peringatan_blend_shape = None;
+                state_ui.blend_shape_terpilih = Some(id.clone());
+                state_ui.nama_param_blend_baru.clear();
+                state_ui.tambah_log("BLEND", format!("Created 1D (2pt) parameter '{}'", id));
+            }
         }
-        state_ui.blend_shape_terpilih = Some(id.clone());
-        state_ui.nama_param_blend_baru.clear();
-        state_ui.tambah_log("BLEND", format!("Created 1D (2pt) parameter '{}'", id));
     }
 
     if ui
@@ -190,17 +296,31 @@ fn gambar_shape_parameter_library(
         } else {
             state_ui.nama_param_blend_baru.trim().to_string()
         };
-        let id = proyek.tambah_parameter_blend_shape_1d(&nama, -1.0, 1.0, 0.0);
-        if let Some(p) = proyek
-            .daftar_blend_shape
-            .iter_mut()
-            .find(|p| p.id_unik == id)
-        {
-            p.titik_key_1d = vec![-1.0, 0.0, 1.0];
+        match target_sel_untuk_param_baru(proyek, false) {
+            Err(pesan) => peringatan_blend(state_ui, pesan),
+            Ok(id_sel) if nama_parameter_sudah_dipakai(
+                &proyek.daftar_blend_shape,
+                &nama,
+                TipeParameterBlendShape::SatuDimensi,
+            ) => {
+                peringatan_blend(state_ui, format!("Parameter '{nama}' already exists as a 1D parameter. Choose another name — nothing was added."));
+            }
+            Ok(id_sel) => {
+                let id = proyek.tambah_parameter_blend_shape_1d(&nama, -1.0, 1.0, 0.0);
+                if let Some(p) = proyek
+                    .daftar_blend_shape
+                    .iter_mut()
+                    .find(|p| p.id_unik == id)
+                {
+                    p.titik_key_1d = vec![-1.0, 0.0, 1.0];
+                }
+                daftarkan_param_ke_sel(proyek, &id_sel, &id);
+                state_ui.peringatan_blend_shape = None;
+                state_ui.blend_shape_terpilih = Some(id.clone());
+                state_ui.nama_param_blend_baru.clear();
+                state_ui.tambah_log("BLEND", format!("Created 1D (3pt) parameter '{}'", id));
+            }
         }
-        state_ui.blend_shape_terpilih = Some(id.clone());
-        state_ui.nama_param_blend_baru.clear();
-        state_ui.tambah_log("BLEND", format!("Created 1D (3pt) parameter '{}'", id));
     }
 
     ui.add_space(8.0);
@@ -215,18 +335,24 @@ fn gambar_shape_parameter_library(
         } else {
             state_ui.nama_param_blend_baru.trim().to_string()
         };
-        let id = proyek.tambah_parameter_blend_shape_2d(&nama, 3, 3);
-        state_ui.blend_shape_terpilih = Some(id.clone());
-        state_ui.nama_param_blend_baru.clear();
-        for sel in &mut proyek.layout_bento_blend_shape.daftar_sel {
-            if let IsiSelBento::PadParameter2D(ref mut opt) = sel.isi {
-                if opt.is_none() {
-                    *opt = Some(id.clone());
-                    break;
-                }
+        match target_sel_untuk_param_baru(proyek, true) {
+            Err(pesan) => peringatan_blend(state_ui, pesan),
+            Ok(id_sel) if nama_parameter_sudah_dipakai(
+                &proyek.daftar_blend_shape,
+                &nama,
+                TipeParameterBlendShape::DuaDimensi,
+            ) => {
+                peringatan_blend(state_ui, format!("Parameter '{nama}' already exists as a 2D parameter. Choose another name or select that parameter instead — nothing was added."));
+            }
+            Ok(id_sel) => {
+                let id = proyek.tambah_parameter_blend_shape_2d(&nama, 3, 3);
+                daftarkan_param_ke_sel(proyek, &id_sel, &id);
+                state_ui.peringatan_blend_shape = None;
+                state_ui.blend_shape_terpilih = Some(id.clone());
+                state_ui.nama_param_blend_baru.clear();
+                state_ui.tambah_log("BLEND", format!("Created Mouth AIUEO parameter '{}'", id));
             }
         }
-        state_ui.tambah_log("BLEND", format!("Created Mouth AIUEO parameter '{}'", id));
     }
 }
 
@@ -321,16 +447,24 @@ fn gambar_bento_grid(
                 proyek.layout_bento_blend_shape.sel_terpilih = Some(sel.id.clone());
             }
 
+            // Spec sheet ringkas selalu tampil: porsi ruang sel ini dari grid.
+            ui.label(
+                RichText::new(format!(
+                    "{:.0}% x {:.0}%",
+                    sel.w * 100.0,
+                    sel.h * 100.0
+                ))
+                .size(10.0)
+                .color(teks_sekunder),
+            )
+            .on_hover_text(format!(
+                "Cell {} occupies {:.0}% of grid width x {:.0}% of grid height.",
+                sel.label,
+                sel.w * 100.0,
+                sel.h * 100.0
+            ));
+
             if mode_edit {
-                ui.label(
-                    RichText::new(format!(
-                        "{:.0}% x {:.0}%",
-                        sel.w * 100.0,
-                        sel.h * 100.0
-                    ))
-                    .size(10.0)
-                    .color(teks_sekunder),
-                );
                 let mut tipe_idx = match sel.isi {
                     IsiSelBento::DaftarParameter1D(_) => 0,
                     IsiSelBento::PadParameter2D(_) => 1,
@@ -377,7 +511,7 @@ fn gambar_bento_grid(
             .auto_shrink([false, false])
             .show(&mut child_ui, |ui| match &sel.isi {
                 IsiSelBento::DaftarParameter1D(_) => {
-                    gambar_isi_1d_sliders(ui, proyek, state_ui);
+                    gambar_isi_1d_sliders(ui, proyek, state_ui, &sel.id);
                 }
                 IsiSelBento::PadParameter2D(opt_id) => {
                     gambar_isi_2d_pad(ui, &sel.id, opt_id.as_deref(), proyek, state_ui);
@@ -536,14 +670,15 @@ fn gambar_isi_1d_sliders(
     ui: &mut egui::Ui,
     proyek: &mut ProyekAnimus,
     state_ui: &mut StateAntarmuka,
+    id_sel: &str,
 ) {
-    let daftar_1d: Vec<usize> = proyek
-        .daftar_blend_shape
-        .iter()
-        .enumerate()
-        .filter(|(_, p)| p.tipe == TipeParameterBlendShape::SatuDimensi)
-        .map(|(i, _)| i)
-        .collect();
+    // Scope per-sel: hanya parameter yang terdaftar di sel ini yang tampil
+    // (parameter lama yang belum terdaftar muncul di sel 1D pertama).
+    let daftar_1d: Vec<usize> = daftar_indeks_1d_untuk_sel(
+        &proyek.layout_bento_blend_shape,
+        &proyek.daftar_blend_shape,
+        id_sel,
+    );
 
     if daftar_1d.is_empty() {
         ui.label(
@@ -666,6 +801,27 @@ fn gambar_isi_1d_sliders(
         let p_min = proyek.daftar_blend_shape[idx].rentang_x[0];
         let p_max = proyek.daftar_blend_shape[idx].rentang_x[1];
         let p_neutral = proyek.daftar_blend_shape[idx].default_x;
+
+        // Spec sheet per-parameter (tipe, rentang, stops, jumlah key & binding).
+        {
+            let (jml_key, jml_bound) = {
+                let p = &proyek.daftar_blend_shape[idx];
+                (p.daftar_key_pose.len(), p.target_terikat.len())
+            };
+            ui.label(
+                RichText::new(format!(
+                    "Spec: 1D {} • range {:.2}..{:.2} • stops {} • keys {} • bound targets {}",
+                    if stops.len() == 2 { "2pt" } else { "3pt" },
+                    p_min,
+                    p_max,
+                    stops.len(),
+                    jml_key,
+                    jml_bound
+                ))
+                .size(10.0)
+                .color(Color32::from_gray(140)),
+            );
+        }
 
         // Slider custom bergaya Live2D/Blender dengan titik-titik key
         let avail_w = ui.available_width().max(120.0);
@@ -800,23 +956,18 @@ fn gambar_isi_2d_pad(
     proyek: &mut ProyekAnimus,
     state_ui: &mut StateAntarmuka,
 ) {
-    let idx_param = id_param_sel
-        .and_then(|id| {
-            proyek
-                .daftar_blend_shape
-                .iter()
-                .position(|p| p.id_unik == id && p.tipe == TipeParameterBlendShape::DuaDimensi)
-        })
-        .or_else(|| {
-            proyek
-                .daftar_blend_shape
-                .iter()
-                .position(|p| p.tipe == TipeParameterBlendShape::DuaDimensi)
-        });
+    // Tanpa fallback ke parameter 2D lain: sel kosong harus terlihat kosong,
+    // bukan menampilkan parameter milik sel lain.
+    let idx_param = id_param_sel.and_then(|id| {
+        proyek
+            .daftar_blend_shape
+            .iter()
+            .position(|p| p.id_unik == id && p.tipe == TipeParameterBlendShape::DuaDimensi)
+    });
 
     let Some(idx) = idx_param else {
         ui.label(
-            RichText::new("No 2D Grid parameter yet. Click '+ 2D Grid (3x3)' above.")
+            RichText::new("Empty 2D Pad cell. Select this cell, then click '+ Mouth AIUEO' in the Library.")
                 .size(11.0)
                 .color(Color32::from_gray(150)),
         );
@@ -867,6 +1018,30 @@ fn gambar_isi_2d_pad(
             state_ui.tambah_log("KEY", format!("Keyframed 2D '{}' ({:.2}, {:.2}) @ f{}", p_id, vx, vy, frame));
         }
     });
+
+    // Spec sheet: dimensi pad, rentang nilai, jumlah key/binding, dan porsi
+    // ruang sel yang diisi penuh oleh pad ini.
+    {
+        let (label_sel, w_sel, h_sel) = proyek
+            .layout_bento_blend_shape
+            .daftar_sel
+            .iter()
+            .find(|s| s.id == id_sel)
+            .map(|s| (s.label.clone(), s.w, s.h))
+            .unwrap_or_default();
+        let (jml_key, jml_bound) = {
+            let p = &proyek.daftar_blend_shape[idx];
+            (p.daftar_key_pose.len(), p.target_terikat.len())
+        };
+        ui.label(
+            RichText::new(format!(
+                "Spec: 2D Pad {}x{} • X {:.1}..{:.1} • Y {:.1}..{:.1} • keys {} • bound targets {} • fills cell {} ({:.0}% x {:.0}%)",
+                k, b, rx[0], rx[1], ry[0], ry[1], jml_key, jml_bound, label_sel, w_sel * 100.0, h_sel * 100.0
+            ))
+            .size(10.0)
+            .color(Color32::from_gray(140)),
+        );
+    }
 
     let avail = ui.available_size();
     let pad_w = avail.x.max(120.0);
@@ -1097,10 +1272,16 @@ fn gambar_isi_inspector_binding(
         {
             proyek.daftar_blend_shape.remove(idx);
             for sel in &mut proyek.layout_bento_blend_shape.daftar_sel {
-                if let IsiSelBento::PadParameter2D(ref mut opt) = sel.isi {
-                    if opt.as_deref() == Some(id_param.as_str()) {
-                        *opt = None;
+                match &mut sel.isi {
+                    IsiSelBento::PadParameter2D(opt) => {
+                        if opt.as_deref() == Some(id_param.as_str()) {
+                            *opt = None;
+                        }
                     }
+                    IsiSelBento::DaftarParameter1D(ids) => {
+                        ids.retain(|x| x != &id_param);
+                    }
+                    IsiSelBento::InspectorBinding => {}
                 }
             }
             state_ui.blend_shape_terpilih = proyek

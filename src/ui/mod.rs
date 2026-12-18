@@ -171,6 +171,9 @@ pub struct StateAntarmuka {
     pub konfirmasi_ubah_2pt_param: Option<String>,
     /// Tampilkan panel Shape Parameter Library di jendela Blend Shape Parameters.
     pub tampilkan_library_blend_shape: bool,
+    /// Peringatan terakhir saat menambah parameter Blend Shape (sel salah tipe,
+    /// sel sudah terisi, atau nama duplikat); tampil sebagai banner di Library.
+    pub peringatan_blend_shape: Option<String>,
 }
 
 /// Snapshot kondisi vertex saat drag Vertex God dimulai.
@@ -243,6 +246,7 @@ impl Default for StateAntarmuka {
             bento_drag_splitter: None,
             konfirmasi_ubah_2pt_param: None,
             tampilkan_library_blend_shape: true,
+            peringatan_blend_shape: None,
         }
     }
 }

@@ -878,6 +878,98 @@ fn kumpulkan_delta_layer_rekursif(
     }
 }
 
+/// Nama parameter sudah dipakai parameter lain dengan tipe sama (abaikan kapital/spasi tepi).
+pub fn nama_parameter_sudah_dipakai(
+    daftar: &[ParameterBlendShape],
+    nama: &str,
+    tipe: TipeParameterBlendShape,
+) -> bool {
+    let kunci = nama.trim().to_ascii_lowercase();
+    !kunci.is_empty()
+        && daftar
+            .iter()
+            .any(|p| p.tipe == tipe && p.nama.trim().to_ascii_lowercase() == kunci)
+}
+
+/// Indeks parameter 1D yang benar-benar tampil di satu sel `DaftarParameter1D`.
+///
+/// Sel menentukan isinya dari daftar ID di `IsiSelBento::DaftarParameter1D`.
+/// Parameter 1D lama yang belum terdaftar di sel mana pun (data sebelum
+/// scoping per-sel) tetap muncul di sel 1D pertama agar tidak hilang.
+pub fn daftar_indeks_1d_untuk_sel(
+    layout: &LayoutBentoBlendShape,
+    daftar: &[ParameterBlendShape],
+    id_sel: &str,
+) -> Vec<usize> {
+    let Some(sel) = layout.daftar_sel.iter().find(|s| s.id == id_sel) else {
+        return Vec::new();
+    };
+    let IsiSelBento::DaftarParameter1D(ids) = &sel.isi else {
+        return Vec::new();
+    };
+
+    let mut hasil: Vec<usize> = Vec::new();
+    for id in ids {
+        if let Some(i) = daftar
+            .iter()
+            .position(|p| &p.id_unik == id && p.tipe == TipeParameterBlendShape::SatuDimensi)
+        {
+            if !hasil.contains(&i) {
+                hasil.push(i);
+            }
+        }
+    }
+
+    let sel_1d_pertama = layout
+        .daftar_sel
+        .iter()
+        .find(|s| matches!(s.isi, IsiSelBento::DaftarParameter1D(_)));
+    if sel_1d_pertama.map(|s| s.id.as_str()) == Some(id_sel) {
+        let terdaftar: HashSet<&str> = layout
+            .daftar_sel
+            .iter()
+            .flat_map(|s| match &s.isi {
+                IsiSelBento::DaftarParameter1D(v) => v.iter().map(|x| x.as_str()).collect::<Vec<_>>(),
+                _ => Vec::new(),
+            })
+            .collect();
+        for (i, p) in daftar.iter().enumerate() {
+            if p.tipe == TipeParameterBlendShape::SatuDimensi
+                && !terdaftar.contains(p.id_unik.as_str())
+                && !hasil.contains(&i)
+            {
+                hasil.push(i);
+            }
+        }
+    }
+    hasil
+}
+
+impl LayoutBentoBlendShape {
+    /// Sel yang sedang dipilih user (berdasarkan `sel_terpilih`).
+    pub fn sel_terpilih_obj(&self) -> Option<&SelBento> {
+        self.sel_terpilih
+            .as_ref()
+            .and_then(|id| self.daftar_sel.iter().find(|s| &s.id == id))
+    }
+
+    /// ID sel 1D pertama dalam layout (pemilik fallback parameter orphan lama).
+    pub fn id_sel_1d_pertama(&self) -> Option<String> {
+        self.daftar_sel
+            .iter()
+            .find(|s| matches!(s.isi, IsiSelBento::DaftarParameter1D(_)))
+            .map(|s| s.id.clone())
+    }
+
+    /// ID sel 2D Pad kosong pertama, bila ada.
+    pub fn id_sel_pad_kosong_pertama(&self) -> Option<String> {
+        self.daftar_sel
+            .iter()
+            .find(|s| matches!(s.isi, IsiSelBento::PadParameter2D(None)))
+            .map(|s| s.id.clone())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -958,6 +1050,61 @@ mod tests {
         let mut daftar = vec![p1, p2];
         evaluasi_driver_parameter(&mut daftar);
         assert!((daftar[1].nilai_x - 0.5).abs() < 1e-4);
+    }
+
+    #[test]
+    fn uji_scope_sel_1d_dan_deteksi_nama_duplikat() {
+        let p1 = ParameterBlendShape::baru_1d("satu".into(), "Mouth Smile".into(), 0.0, 1.0, 0.0);
+        let p2 = ParameterBlendShape::baru_1d("dua".into(), "Mouth Open".into(), 0.0, 1.0, 0.0);
+        let p3 = ParameterBlendShape::baru_2d("pad".into(), "Mouth AIUEO".into(), 3, 3);
+        let daftar = vec![p1, p2, p3];
+
+        // Deteksi nama duplikat per tipe (kapital diabaikan).
+        assert!(nama_parameter_sudah_dipakai(
+            &daftar,
+            "mouth smile",
+            TipeParameterBlendShape::SatuDimensi
+        ));
+        assert!(!nama_parameter_sudah_dipakai(
+            &daftar,
+            "Mouth Smile",
+            TipeParameterBlendShape::DuaDimensi
+        ));
+        assert!(!nama_parameter_sudah_dipakai(
+            &daftar,
+            "Nama Baru",
+            TipeParameterBlendShape::SatuDimensi
+        ));
+
+        // Layout lama: Vec sel kosong -> orphan muncul di sel 1D pertama saja.
+        let layout = LayoutBentoBlendShape::default();
+        assert_eq!(
+            daftar_indeks_1d_untuk_sel(&layout, &daftar, "sel_a1"),
+            vec![0, 1]
+        );
+
+        // Sesudah "dua" terdaftar eksplisit di sel lain, sel pertama hanya berisi miliknya.
+        let mut layout2 = LayoutBentoBlendShape::default();
+        layout2.daftar_sel.push(SelBento {
+            id: "sel_x1".into(),
+            label: "X1".into(),
+            x: 0.0,
+            y: 0.58,
+            w: 0.5,
+            h: 0.42,
+            isi: IsiSelBento::DaftarParameter1D(vec!["dua".to_string()]),
+        });
+        assert_eq!(
+            daftar_indeks_1d_untuk_sel(&layout2, &daftar, "sel_x1"),
+            vec![1]
+        );
+        assert_eq!(
+            daftar_indeks_1d_untuk_sel(&layout2, &daftar, "sel_a1"),
+            vec![0],
+            "orphan 'satu' tetap di sel 1D pertama; 'dua' tidak lagi dobel"
+        );
+        // Sel non-1D tidak pernah mengembalikan indeks 1D.
+        assert!(daftar_indeks_1d_untuk_sel(&layout2, &daftar, "sel_b1").is_empty());
     }
 
     #[test]
