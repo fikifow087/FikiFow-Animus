@@ -1189,6 +1189,7 @@ fn gambar_isi_inspector_binding(
         ),
     };
 
+    let mut hapus_ditekan = false;
     ui.horizontal_wrapped(|ui| {
         ui.label(
             RichText::new(format!(
@@ -1300,9 +1301,13 @@ fn gambar_isi_inspector_binding(
             state_ui.konfirmasi_ubah_2pt_param = None;
             proyek.terapkan_blend_shape();
             state_ui.tambah_log("BLEND", format!("Deleted parameter '{}'", id_param));
-            return;
+            hapus_ditekan = true;
         }
     });
+
+    if hapus_ditekan {
+        return;
+    }
 
     ui.separator();
 
