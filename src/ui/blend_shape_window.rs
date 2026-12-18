@@ -1,9 +1,10 @@
 use crate::model::{
-    daftar_indeks_1d_untuk_sel, nama_parameter_sudah_dipakai, rekam_pose_saat_ini_ke_parameter,
-    DriverParameter, IsiSelBento, KurvaDriver, LayoutBentoBlendShape, ParameterBlendShape,
-    ProyekAnimus, SumbuDriver,
-    TipeInterpolasi, TipeParameterBlendShape,
+    apakah_keyform_custom, daftar_indeks_1d_untuk_sel, nama_parameter_sudah_dipakai,
+    rekam_pose_saat_ini_ke_parameter, DriverParameter, IsiSelBento, KurvaDriver,
+    LayoutBentoBlendShape, ManualKeyformDialog, ParameterBlendShape, ProyekAnimus, RiwayatAksi,
+    SumbuDriver, TipeInterpolasi, TipeParameterBlendShape,
 };
+use crate::ui::manual_keyform::{gambar_dialog_manual_keyform, HasilDialogManualKeyform};
 use crate::ui::StateAntarmuka;
 use egui::{Color32, Pos2, Rect, RichText, Rounding, Sense, Stroke, Vec2};
 
@@ -13,6 +14,7 @@ pub fn gambar_jendela_blend_shape(
     ctx: &egui::Context,
     proyek: &mut ProyekAnimus,
     state_ui: &mut StateAntarmuka,
+    riwayat: &mut RiwayatAksi,
 ) {
     if !state_ui.tampilkan_jendela_blend_shape {
         return;
@@ -35,6 +37,7 @@ pub fn gambar_jendela_blend_shape(
             egui::CentralPanel::default().show(vp_ctx, |ui| {
                 isi_jendela_blend_shape(ui, proyek, state_ui);
             });
+            tangani_dialog_manual_keyform(vp_ctx, proyek, state_ui, riwayat);
         });
     } else {
         let mut terbuka = state_ui.tampilkan_jendela_blend_shape;
@@ -48,6 +51,53 @@ pub fn gambar_jendela_blend_shape(
                 isi_jendela_blend_shape(ui, proyek, state_ui);
             });
         state_ui.tampilkan_jendela_blend_shape = terbuka;
+        tangani_dialog_manual_keyform(ctx, proyek, state_ui, riwayat);
+    }
+}
+
+fn tangani_dialog_manual_keyform(
+    ctx: &egui::Context,
+    proyek: &mut ProyekAnimus,
+    state_ui: &mut StateAntarmuka,
+    riwayat: &mut RiwayatAksi,
+) {
+    if let Some(HasilDialogManualKeyform::TerapkanBaru {
+        nama,
+        id_sel_tujuan,
+        batas_min,
+        batas_max,
+        nilai_neutral,
+        titik_key,
+    }) = gambar_dialog_manual_keyform(ctx, proyek, state_ui, riwayat)
+    {
+        if nama_parameter_sudah_dipakai(
+            &proyek.daftar_blend_shape,
+            &nama,
+            TipeParameterBlendShape::SatuDimensi,
+        ) {
+            peringatan_blend(
+                state_ui,
+                format!("Parameter '{nama}' already exists as a 1D parameter. Choose another name — nothing was added."),
+            );
+            return;
+        }
+        riwayat.catat_undo_sebelum_aksi(proyek, "create manual keyform parameter");
+        let id = proyek.tambah_parameter_blend_shape_1d(&nama, batas_min, batas_max, nilai_neutral);
+        if let Some(p) = proyek
+            .daftar_blend_shape
+            .iter_mut()
+            .find(|p| p.id_unik == id)
+        {
+            p.titik_key_1d = titik_key;
+        }
+        if !id_sel_tujuan.is_empty() {
+            daftarkan_param_ke_sel(proyek, &id_sel_tujuan, &id);
+        }
+        state_ui.peringatan_blend_shape = None;
+        state_ui.blend_shape_terpilih = Some(id.clone());
+        state_ui.nama_param_blend_baru.clear();
+        proyek.terapkan_blend_shape();
+        state_ui.tambah_log("BLEND", format!("Created Manual Keyform parameter '{}'", id));
     }
 }
 
@@ -250,9 +300,10 @@ fn gambar_shape_parameter_library(
         ui.add_space(6.0);
     }
 
-    ui.label(RichText::new("1D Sliders").size(11.0).strong());
+    ui.label(RichText::new("Param Systems").size(11.0).strong());
     if ui
-        .add_sized([ui.available_width() - 4.0, 24.0], egui::Button::new("+ 1D (2pt: 0..1)"))
+        .add_sized([ui.available_width() - 4.0, 24.0], egui::Button::new("+ Manual Keyform"))
+        .on_hover_text("Open Manual Keyform dialog to define custom keyframe points for the selected 1D cell")
         .clicked()
     {
         let nama = if state_ui.nama_param_blend_baru.trim().is_empty() {
@@ -262,69 +313,17 @@ fn gambar_shape_parameter_library(
         };
         match target_sel_untuk_param_baru(proyek, false) {
             Err(pesan) => peringatan_blend(state_ui, pesan),
-            Ok(id_sel) if nama_parameter_sudah_dipakai(
-                &proyek.daftar_blend_shape,
-                &nama,
-                TipeParameterBlendShape::SatuDimensi,
-            ) => {
-                peringatan_blend(state_ui, format!("Parameter '{nama}' already exists as a 1D parameter. Choose another name — nothing was added."));
-            }
             Ok(id_sel) => {
-                let id = proyek.tambah_parameter_blend_shape_1d(&nama, 0.0, 1.0, 0.0);
-                if let Some(p) = proyek
-                    .daftar_blend_shape
-                    .iter_mut()
-                    .find(|p| p.id_unik == id)
-                {
-                    p.titik_key_1d = vec![0.0, 1.0];
-                }
-                daftarkan_param_ke_sel(proyek, &id_sel, &id);
                 state_ui.peringatan_blend_shape = None;
-                state_ui.blend_shape_terpilih = Some(id.clone());
-                state_ui.nama_param_blend_baru.clear();
-                state_ui.tambah_log("BLEND", format!("Created 1D (2pt) parameter '{}'", id));
-            }
-        }
-    }
-
-    if ui
-        .add_sized([ui.available_width() - 4.0, 24.0], egui::Button::new("+ 1D (3pt: -1..1)"))
-        .clicked()
-    {
-        let nama = if state_ui.nama_param_blend_baru.trim().is_empty() {
-            format!("Param {}", proyek.daftar_blend_shape.len() + 1)
-        } else {
-            state_ui.nama_param_blend_baru.trim().to_string()
-        };
-        match target_sel_untuk_param_baru(proyek, false) {
-            Err(pesan) => peringatan_blend(state_ui, pesan),
-            Ok(id_sel) if nama_parameter_sudah_dipakai(
-                &proyek.daftar_blend_shape,
-                &nama,
-                TipeParameterBlendShape::SatuDimensi,
-            ) => {
-                peringatan_blend(state_ui, format!("Parameter '{nama}' already exists as a 1D parameter. Choose another name — nothing was added."));
-            }
-            Ok(id_sel) => {
-                let id = proyek.tambah_parameter_blend_shape_1d(&nama, -1.0, 1.0, 0.0);
-                if let Some(p) = proyek
-                    .daftar_blend_shape
-                    .iter_mut()
-                    .find(|p| p.id_unik == id)
-                {
-                    p.titik_key_1d = vec![-1.0, 0.0, 1.0];
-                }
-                daftarkan_param_ke_sel(proyek, &id_sel, &id);
-                state_ui.peringatan_blend_shape = None;
-                state_ui.blend_shape_terpilih = Some(id.clone());
-                state_ui.nama_param_blend_baru.clear();
-                state_ui.tambah_log("BLEND", format!("Created 1D (3pt) parameter '{}'", id));
+                state_ui.dialog_manual_keyform = Some(ManualKeyformDialog::buat_baru(
+                    nama, id_sel, -1.0, 1.0, 0.0,
+                ));
             }
         }
     }
 
     ui.add_space(8.0);
-    ui.label(RichText::new("2D Presets").size(11.0).strong());
+    ui.label(RichText::new("Param Presets").size(11.0).strong());
     if ui
         .add_sized([ui.available_width() - 4.0, 24.0], egui::Button::new("+ Mouth AIUEO"))
         .on_hover_text("Create 3x3 2D Pad preset (I - NEUTRAL - U / E - A - O)")
@@ -741,33 +740,20 @@ fn gambar_isi_1d_sliders(
                 proyek.daftar_blend_shape[idx].default_x = p_neutral.clamp(p_min, p_max);
             }
 
-            let is_2pt = stops.len() == 2;
-            if ui.selectable_label(is_2pt, if is_2pt {
-                RichText::new("2pt").size(10.5).color(Color32::WHITE)
+            let is_custom = apakah_keyform_custom(&stops);
+            let teks_mk = if is_custom {
+                RichText::new("Manual Keyform").size(10.5).color(Color32::WHITE)
             } else {
-                RichText::new("2pt").size(10.5)
-            }).clicked() && !is_2pt {
-                let ada_pose_neg1 = proyek.daftar_blend_shape[idx]
-                    .cari_pose(0, 0)
-                    .map(|pose| pose.delta.jumlah_binding() > 0)
-                    .unwrap_or(false);
-                if ada_pose_neg1 {
-                    state_ui.konfirmasi_ubah_2pt_param = Some(p_id.clone());
-                } else {
-                    ubah_1d_ke_2pt(&mut proyek.daftar_blend_shape[idx]);
-                    p_val = proyek.daftar_blend_shape[idx].nilai_x;
-                    perlu_evaluasi = true;
-                }
-            }
-            let is_3pt = stops.len() == 3;
-            if ui.selectable_label(is_3pt, if is_3pt {
-                RichText::new("3pt").size(10.5).color(Color32::WHITE)
-            } else {
-                RichText::new("3pt").size(10.5)
-            }).clicked() && !is_3pt {
-                ubah_1d_ke_3pt(&mut proyek.daftar_blend_shape[idx]);
-                p_val = proyek.daftar_blend_shape[idx].nilai_x;
-                perlu_evaluasi = true;
+                RichText::new("Manual Keyform").size(10.5)
+            };
+            if ui
+                .selectable_label(is_custom, teks_mk)
+                .on_hover_text("Manual Keyform: Edit custom keyform points")
+                .clicked()
+            {
+                state_ui.dialog_manual_keyform = Some(ManualKeyformDialog::dari_parameter(
+                    &proyek.daftar_blend_shape[idx],
+                ));
             }
         });
 
@@ -1270,7 +1256,21 @@ fn gambar_isi_inspector_binding(
             .on_hover_text("Delete this Blend Shape parameter")
             .clicked()
         {
-            proyek.daftar_blend_shape.remove(idx);
+            if idx < proyek.daftar_blend_shape.len() {
+                proyek.daftar_blend_shape.remove(idx);
+            }
+            for p_lain in &mut proyek.daftar_blend_shape {
+                if let Some(ref mut drv) = p_lain.driver {
+                    if drv.id_parameter_sumber == id_param {
+                        drv.id_parameter_sumber.clear();
+                        drv.aktif = false;
+                    }
+                }
+            }
+            proyek
+                .dopesheet
+                .daftar_track
+                .retain(|t| t.id_target != id_param);
             for sel in &mut proyek.layout_bento_blend_shape.daftar_sel {
                 match &mut sel.isi {
                     IsiSelBento::PadParameter2D(opt) => {
@@ -1283,6 +1283,14 @@ fn gambar_isi_inspector_binding(
                     }
                     IsiSelBento::InspectorBinding => {}
                 }
+            }
+            if state_ui
+                .dialog_manual_keyform
+                .as_ref()
+                .map(|d| d.id_parameter == id_param)
+                .unwrap_or(false)
+            {
+                state_ui.dialog_manual_keyform = None;
             }
             state_ui.blend_shape_terpilih = proyek
                 .daftar_blend_shape

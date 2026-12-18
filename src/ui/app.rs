@@ -821,7 +821,7 @@ impl eframe::App for AplikasiAnimus {
         gambar_jendela_khusus(ctx, &mut proyek, &mut self.state_ui);
 
         // Jendela Blend Shape Parameters (Separate OS Window / Floating)
-        gambar_jendela_blend_shape(ctx, &mut proyek, &mut self.state_ui);
+        gambar_jendela_blend_shape(ctx, &mut proyek, &mut self.state_ui, &mut self.riwayat);
 
         // Jendela Preferences (Graphics API / Version)
         gambar_jendela_preferensi(

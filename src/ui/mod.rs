@@ -11,6 +11,7 @@ pub mod gl_renderer;
 pub mod hierarki_panel;
 pub mod inspector_panel;
 pub mod jendela_khusus;
+pub mod manual_keyform;
 pub mod preferensi_panel;
 pub mod viewport;
 pub mod wgpu_renderer;
@@ -174,6 +175,8 @@ pub struct StateAntarmuka {
     /// Peringatan terakhir saat menambah parameter Blend Shape (sel salah tipe,
     /// sel sudah terisi, atau nama duplikat); tampil sebagai banner di Library.
     pub peringatan_blend_shape: Option<String>,
+    /// Dialog **Manual Keyform** yang sedang aktif (edit / buat baru).
+    pub dialog_manual_keyform: Option<crate::model::ManualKeyformDialog>,
 }
 
 /// Snapshot kondisi vertex saat drag Vertex God dimulai.
@@ -247,6 +250,7 @@ impl Default for StateAntarmuka {
             konfirmasi_ubah_2pt_param: None,
             tampilkan_library_blend_shape: true,
             peringatan_blend_shape: None,
+            dialog_manual_keyform: None,
         }
     }
 }
