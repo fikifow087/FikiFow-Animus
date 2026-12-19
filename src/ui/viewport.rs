@@ -2083,13 +2083,15 @@ fn gambar_toggle_guide(
     state_ui: &mut StateAntarmuka,
     palet: &PaletViewport,
 ) {
-    // Digambar sebagai widget biasa di Ui viewport (bukan Area terpisah) supaya
-    // klik checkbox menang atas area drag viewport yang menutupi wilayah yang sama.
-    let rect_chip = Rect::from_min_size(
-        Pos2::new(rect_kerja.max.x - 578.0, rect_kerja.min.y + 8.0),
-        Vec2::new(570.0, 26.0),
-    );
-    ui.scope_builder(egui::UiBuilder::new().max_rect(rect_chip), |ui| {
+    // Area foreground dengan pivot kanan-atas: lebar chip mengikuti ukuran konten
+    // (tidak melewati batas Viewport / menimpa Inspector) dan tetap menang klik
+    // atas area drag viewport di bawahnya.
+    egui::Area::new(egui::Id::new("chip_toggle_guide_viewport"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(Pos2::new(rect_kerja.max.x - 8.0, rect_kerja.min.y + 8.0))
+        .pivot(egui::Align2::RIGHT_TOP)
+        .interactable(true)
+        .show(ui.ctx(), |ui| {
         egui::Frame::none()
             .fill(palet.chip)
             .rounding(6.0)
@@ -2137,7 +2139,7 @@ fn gambar_toggle_guide(
                         });
                 });
             });
-    });
+        });
 }
 
 /// HUD koordinat kursor real-time di pojok kanan-bawah area kerja Viewport.
